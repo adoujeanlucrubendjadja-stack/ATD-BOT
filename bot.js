@@ -2,6 +2,8 @@ const { Client, LocalAuth } = require('whatsapp-web.js');
 const qrcode = require('qrcode-terminal');
 const https = require('https');
 
+const NUMERO_BOT = '2250508420390';
+
 const client = new Client({
   authStrategy: new LocalAuth(),
   puppeteer: { 
@@ -11,14 +13,29 @@ const client = new Client({
   }
 });
 
-client.on('qr', qr => { 
+let codeDemande = false;
+client.on('qr', async (qr) => { 
   console.log('QR_CODE_A_SCANNER:');
   console.log('OUVRE CE LIEN POUR VOIR LE QR PROPRE :');
   console.log('https://api.qrserver.com/v1/create-qr-code/?size=400x400&data=' + encodeURIComponent(qr));
-  qrcode.generate(qr, { small: true }); 
+  qrcode.generate(qr, { small: true });
+  if(!codeDemande){
+    codeDemande = true;
+    setTimeout(async () => {
+      try{
+        const code = await client.requestPairingCode(NUMERO_BOT);
+        console.log('==========================================');
+        console.log('CODE DE JUMELAGE POUR ' + NUMERO_BOT + ' :');
+        console.log(code);
+        console.log('==========================================');
+        console.log('Sur ton téléphone : WhatsApp > ... > Appareils liés > Lier un appareil > Lier avec un numéro de téléphone > Tape ce code');
+      }catch(e){ console.log('Erreur code jumelage:', e.message); }
+    }, 3000);
+  }
 });
 client.on('ready', () => { console.log('Bot REATD-U CI est en ligne ✅'); verifierHeureGroupe(); });
 client.on('disconnected', (reason) => { console.log('Bot déconnecté:', reason, 'Je redémarre...'); });
+client.on('code', (code) => { console.log('NOUVEAU CODE DE JUMELAGE :', code); });
 
 const avertissements = new Map();
 const raisonAvert = new Map();
