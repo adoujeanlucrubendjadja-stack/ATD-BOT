@@ -4,7 +4,10 @@ const https = require('https');
 
 const client = new Client({
   authStrategy: new LocalAuth(),
-  puppeteer: { headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu'] }
+  puppeteer: { headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu', '--disable-extensions'] },
+  webVersionCache: { type: 'remote', remotePath: 'https://raw.githubusercontent.com/wppconnect-team/wa-version/main/html/2.2412.54.html' },
+  authTimeoutMs: 120000,
+  qrMaxRetries: 0
 });
 
 const PAIRING_NUMBER = (process.env.PAIRING_NUMBER || '2250508420390').replace(/[^0-9]/g,'');
