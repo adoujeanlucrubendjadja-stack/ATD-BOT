@@ -7,12 +7,31 @@ const client = new Client({
   puppeteer: { headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu'] }
 });
 
-const PAIRING_NUMBER = process.env.PAIRING_NUMBER || '2250508420390';
+const PAIRING_NUMBER = (process.env.PAIRING_NUMBER || '2250508420390').replace(/[^0-9]/g,'');
 
-client.on('qr', qr => { qrcode.generate(qr, { small: true }); });
-client.on('code', code => { console.log(`\nCODE DE JUMELAGE POUR ${PAIRING_NUMBER} :\n${code}\n`); });
-client.on('ready', () => { console.log('Bot REATD-U CI en ligne ✅'); verifierHeureGroupe(); });
+// === CORRECTION CODE DE JUMELAGE ===
+let pairingDemande = false;
+client.on('qr', async (qr) => {
+  console.log('QR recu, demande du code de jumelage...');
+  qrcode.generate(qr, { small: true });
+  if (pairingDemande) return;
+  pairingDemande = true;
+  try {
+    await new Promise(r => setTimeout(r, 5000));
+    const code = await client.requestPairingCode(PAIRING_NUMBER);
+    console.log(`\n====================`);
+    console.log(`CODE DE JUMELAGE POUR ${PAIRING_NUMBER} :`);
+    console.log(code);
+    console.log(`====================\n`);
+    console.log(`Sur le telephone : WhatsApp > Appareils lies > Lier avec un numero > entre ce code`);
+  } catch(e) {
+    console.log('Erreur demande code :', e.message);
+    pairingDemande = false;
+  }
+});
+client.on('ready', () => { console.log('Bot REATD-U CI en ligne ✅'); pairingDemande = false; verifierHeureGroupe(); });
 client.on('auth_failure', m => console.log('Auth fail', m));
+client.on('disconnected', (r) => { console.log('Deconnecte :', r); pairingDemande = false; });
 
 const avertissements = new Map();
 const stickersEnvoyes = new Map();
@@ -206,7 +225,7 @@ client.on('message', async (msg) => {
       let numMoi = auteur.split('@')[0].replace(/[^0-9]/g,'');
       let trouve = chat.participants.find(p => (p.id.user || '').replace(/[^0-9]/g,'') === numMoi || p.id._serialized === auteur);
       let info = trouve ? `Trouvé : ${trouve.id._serialized} | isAdmin WhatsApp = ${trouve.isAdmin}` : 'PAS TROUVÉ dans participants';
-      msg.reply(`🔍 *TEST ADMIN*\n\nTon numéro : ${auteur}\n${info}\nMon calcul : isAdmin = ${isAdmin}\nSuperAdmin = ${isSuperAdmin}\n\nSi isAdmin = true, je te reconnais. Si false, tu n'es pas admin WhatsApp.`);
+      msg.reply(`🔍 *TEST ADMIN*\n\nTon numéro : ${auteur}\n${info}\nMon calcul : isAdmin = ${isAdmin}\nSuperAdmin = ${isSuperAdmin}\n\nSi isAdmin = true, je te reconnais.`);
       return;
     }
     if (cmd === '.resume' || cmd === '.résumé') {
