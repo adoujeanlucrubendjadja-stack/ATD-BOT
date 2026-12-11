@@ -11,7 +11,12 @@ const client = new Client({
   }
 });
 
-client.on('qr', qr => { console.log('QR_CODE_A_SCANNER:'); qrcode.generate(qr, { small: true }); });
+client.on('qr', qr => { 
+  console.log('QR_CODE_A_SCANNER:');
+  console.log('OUVRE CE LIEN POUR VOIR LE QR PROPRE :');
+  console.log('https://api.qrserver.com/v1/create-qr-code/?size=400x400&data=' + encodeURIComponent(qr));
+  qrcode.generate(qr, { small: true }); 
+});
 client.on('ready', () => { console.log('Bot REATD-U CI est en ligne ✅'); verifierHeureGroupe(); });
 client.on('disconnected', (reason) => { console.log('Bot déconnecté:', reason, 'Je redémarre...'); });
 
