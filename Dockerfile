@@ -3,6 +3,7 @@ FROM node:18
 WORKDIR /app
 
 RUN apt-get update && apt-get install -y \
+  chromium \
   wget \
   gnupg \
   ca-certificates \
@@ -41,6 +42,8 @@ RUN apt-get update && apt-get install -y \
   libxshmfence1 \
   lsb-release \
   xdg-utils
+
+ENV PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium
 
 COPY package*.json ./
 RUN npm install
