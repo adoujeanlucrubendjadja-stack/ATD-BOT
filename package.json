@@ -1,17 +1,11 @@
 {
-  "name": "atd-bot",
+  "name": "reatd-bot",
   "version": "1.0.0",
-  "description": "Bot WhatsApp LICENCE 1 REATD-U CI",
   "main": "bot.js",
-  "scripts": {
-    "start": "node bot.js"
-  },
+  "scripts": { "start": "node bot.js" },
   "dependencies": {
-    "whatsapp-web.js": "^1.27.0",
-    "qrcode-terminal": "^0.12.0",
-    "puppeteer": "^22.0.0"
-  },
-  "engines": {
-    "node": "20.x"
+    "whatsapp-web.js": "^1.30.0",
+    "qrcode": "^1.5.4",
+    "qrcode-terminal": "^1.3.9"
   }
 }
