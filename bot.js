@@ -1,6 +1,6 @@
 // =====================================================================
-//  REATD-BOT v4 — Bot WhatsApp du groupe LICENCE 1 REATD-U CI
-//  Groq + LID fix + Pollinations en secours
+//  REATD-BOT v5 — LICENCE 1 REATD-U CI
+//  Groq + LID + !addadmin + Reconnexion facile
 // =====================================================================
 const fs = require('fs');
 const path = require('path');
@@ -8,7 +8,7 @@ const https = require('https');
 const { Client, LocalAuth } = require('whatsapp-web.js');
 const qrcode = require('qrcode-terminal');
 
-// ---------- Lecture du fichier .env ----------
+// ---------- Lecture .env ----------
 try {
   for (const l of fs.readFileSync(path.join(__dirname, '.env'), 'utf8').split(/\r?\n/)) {
     const m = l.match(/^\s*([A-Z_]+)\s*=\s*(.*?)\s*$/);
@@ -16,20 +16,18 @@ try {
   }
 } catch (e) {}
 
-// ---------- Outils généraux ----------
+// ---------- Outils ----------
 const UA = 'Mozilla/5.0';
 const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 const echap = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const hasard = (tab) => tab[Math.floor(Math.random() * tab.length)];
 const numDe = (id) => String(id || '').split('@')[0].replace(/\D/g, '');
-
 function normNum(n) {
   let d = String(n || '').replace(/\D/g, '');
   if (d.length === 10 && d.startsWith('0')) d = '225' + d;
   else if (d.length === 12 && d.startsWith('225')) d = '2250' + d.slice(3);
   return d;
 }
-
 const SUPER_ADMINS = new Set((process.env.ADMINS || '').split(',').map(normNum).filter(Boolean));
 const ADMIN_LIDS = new Set((process.env.ADMIN_LIDS || '').split(',').map(s => s.trim()).filter(Boolean));
 const PAIRING_NUMBER = normNum(process.env.PAIRING_NUMBER);
@@ -44,8 +42,10 @@ const data = {
   antispam: true,
   welcome: true,
   fermes: {},
+  adminsLids: [],
 };
 try { Object.assign(data, JSON.parse(fs.readFileSync(FICHIER, 'utf8'))); } catch (e) {}
+if (!Array.isArray(data.adminsLids)) data.adminsLids = [];
 function sauver() {
   try { fs.writeFileSync(FICHIER + '.tmp', JSON.stringify(data)); fs.renameSync(FICHIER + '.tmp', FICHIER); }
   catch (e) { console.log('Sauvegarde impossible :', e.message); }
@@ -78,7 +78,7 @@ async function getJSON(url) {
   return { status: r.status, data: d };
 }
 
-// ---------- Client WhatsApp ----------
+// ---------- Client WhatsApp - RECONNEXION FACILE ----------
 const client = new Client({
   authStrategy: new LocalAuth({ clientId: 'atd-bot-v3' }),
   puppeteer: { headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu', '--disable-extensions'] },
@@ -88,33 +88,58 @@ const client = new Client({
   takeoverTimeoutMs: 0,
 });
 
-let pairingDemande = false;
-client.on('qr', async (qr) => {
-  console.log('QR reçu.');
-  qrcode.generate(qr, { small: true });
-  if (!PAIRING_NUMBER || pairingDemande) return;
-  pairingDemande = true;
+let botPret = false;
+let pairingEnCours = false;
+
+async function demanderCodeJumelage() {
+  if (!PAIRING_NUMBER || botPret || pairingEnCours) return;
+  pairingEnCours = true;
   try {
-    await new Promise((r) => setTimeout(r, 3000));
     const code = await client.requestPairingCode(PAIRING_NUMBER);
-    console.log(`\n====================\nCODE DE JUMELAGE POUR ${PAIRING_NUMBER} :\n${code}\n====================\n`);
-  } catch (e) { console.log('Erreur demande code :', e.message); pairingDemande = false; }
+    console.log(`\n====================\nCODE DE JUMELAGE POUR ${PAIRING_NUMBER} :\n${code}\nEntre ce code dans WhatsApp > Appareils connectés > Connecter avec un numéro\n====================\n`);
+  } catch (e) { console.log('Erreur demande code :', e.message); }
+  pairingEnCours = false;
+}
+
+// Toutes les 30 secondes, si le bot n'est pas encore connecté, on redemande le code
+setInterval(() => { if (!botPret) demanderCodeJumelage(); }, 30000);
+
+client.on('qr', async (qr) => {
+  console.log('QR reçu. Demande du code de jumelage...');
+  qrcode.generate(qr, { small: true });
+  setTimeout(() => demanderCodeJumelage(), 3000);
 });
-client.on('ready', () => { console.log('Bot REATD-U CI en ligne ✅'); pairingDemande = false; verifierHeureGroupe(); });
-client.on('auth_failure', (m) => console.log('Auth fail', m));
-client.on('disconnected', (r) => { console.log('Déconnecté :', r); pairingDemande = false; });
+client.on('ready', () => {
+  botPret = true;
+  console.log('Bot REATD-U CI en ligne ✅');
+  verifierHeureGroupe();
+});
+client.on('auth_failure', (m) => {
+  console.log('Auth fail', m);
+  botPret = false;
+  console.log('Je réessaie dans 10 secondes...');
+  setTimeout(() => { client.initialize().catch(() => {}); }, 10000);
+});
+client.on('disconnected', (r) => {
+  console.log('Déconnecté :', r);
+  botPret = false;
+  console.log('Reconnexion automatique dans 10 secondes...');
+  setTimeout(() => { client.initialize().catch(() => {}); }, 10000);
+});
 process.on('unhandledRejection', (e) => console.log('Rejet non géré :', e && e.message ? e.message : e));
 process.on('uncaughtException', (e) => console.log('Exception :', e && e.message ? e.message : e));
 
-// ---------- Admins - FIX LID ----------
+// ---------- Admins ----------
 function estAdmin(chat, numero, id) {
   if (SUPER_ADMINS.has(numero)) return true;
   if (ADMIN_LIDS.has(numero)) return true;
   if (ADMIN_LIDS.has(numDe(id))) return true;
+  if ((data.adminsLids || []).includes(numDe(id))) return true;
+  if ((data.adminsLids || []).includes(numero)) return true;
   return (chat.participants || []).some((p) => p.isAdmin && (numDe(p.id._serialized) === numero || p.id._serialized === id || numDe(p.id._serialized) === numDe(id)));
 }
 
-// ---------- Mots interdits / insultes ----------
+// ---------- Mots interdits ----------
 const INSULTES = ['idiot', 'con', 'imbecile', 'bete', 'fdp', 'pute', 'merde', 'connard', 'batard'];
 function contientMot(t, liste) {
   return liste.some((m) => new RegExp(`(^|[^a-z0-9])${echap(norm(m))}s?([^a-z0-9]|$)`).test(t));
@@ -136,7 +161,7 @@ async function ajouterAvertissement(userId, chat, raison) {
   sauver();
 }
 
-// ---------- Fermeture / ouverture automatique ----------
+// ---------- Fermeture / ouverture ----------
 function heureAbidjan() {
   const h = new Intl.DateTimeFormat('fr-FR', { hour: 'numeric', hourCycle: 'h23', timeZone: 'Africa/Abidjan' }).format(new Date());
   return parseInt(h, 10) % 24;
@@ -212,10 +237,10 @@ const QUIZ = [
 const LANGUES = { anglais: 'en', francais: 'fr', espagnol: 'es', allemand: 'de', arabe: 'ar', italien: 'it', portugais: 'pt', chinois: 'zh', russe: 'ru', japonais: 'ja', turc: 'tr', swahili: 'sw' };
 const REGLEMENT = "📜 Règlement : Fermé 22h-6h, pas de paris, pas de TikTok, pas de liens, pas d'insultes, max 3 stickers par minute. 3 avertissements = expulsion.";
 function menuText() {
-  return `📋 *REATD-BOT - MENU*\n\n💬 *POUR PARLER AVEC MOI*\nMets ! devant ta phrase\nEx : !salut tu vas bien ?\nEx : !c'est quoi la licence 1 ?\n\n🎭 *FUN*\n!blagues — Blague\n!quiz — Quiz (réponds avec !rep A)\n!dice — Dé\n!dare — Défi\n!compatibilite @a @b — Amour\n\n🔍 *MOTEUR DE RECHERCHE*\n!def <mot> — Définition\n!tr <langue> <texte> — Traduire (ex : !tr anglais Bonjour)\n!meteo <ville> — Météo\n!stik — Photo en sticker\n\n🛡️ *ADMIN*\n!tagall — Appeler tout le monde\n!kick @membre — Expulser\n!add <num> — Ajouter\n!promote / !demote\n!groupinfo — Infos groupe\n!warn @membre — Avertir\n!resetwarn @membre\n!warnlist — Liste warns\n!testadmin — Vérifier admin\n!antilink on/off\n!antispam on/off\n!welcome on/off\n!fermer / !ouvrir\n!reglement\n\n🚫 *MOTS INTERDITS*\n!motlist — Voir mots interdits\n!addmot <mot> — Ajouter mot interdit\n!delmot <mot> — Enlever mot interdit`;
+  return `📋 *REATD-BOT - MENU*\n\n💬 *POUR PARLER AVEC MOI*\nMets ! devant ta phrase\nEx : !salut tu vas bien ?\nEx : !c'est quoi la licence 1 ?\n\n🎭 *FUN*\n!blagues — Blague\n!quiz — Quiz (réponds avec !rep A)\n!dice — Dé\n!dare — Défi\n!compatibilite @a @b — Amour\n\n🔍 *MOTEUR DE RECHERCHE*\n!def <mot> — Définition\n!tr <langue> <texte> — Traduire (ex : !tr anglais Bonjour)\n!meteo <ville> — Météo\n!stik — Photo en sticker\n\n🛡️ *ADMIN*\n!tagall — Appeler tout le monde\n!kick @membre — Expulser\n!add <num> — Ajouter\n!promote / !demote\n!groupinfo — Infos groupe\n!warn @membre — Avertir\n!resetwarn @membre\n!warnlist — Liste warns\n!testadmin — Vérifier admin\n!addadmin @personne — Rendre admin du bot\n!deladmin @personne — Enlever admin du bot\n!adminlist — Voir les admins du bot\n!antilink on/off\n!antispam on/off\n!welcome on/off\n!fermer / !ouvrir\n!reglement\n\n🚫 *MOTS INTERDITS*\n!motlist — Voir mots interdits\n!addmot <mot> — Ajouter mot interdit\n!delmot <mot> — Enlever mot interdit`;
 }
 
-// ---------- IA conversationnelle - GROQ D'ABORD ----------
+// ---------- IA - GROQ ----------
 const memoire = new Map();
 const memoireLongue = new Map();
 const dernierAppelIA = new Map();
@@ -235,9 +260,7 @@ function repondreSecours(message, prenom) {
   if (aMot(t, ['reglement', 'regle', 'regles'])) return REGLEMENT;
   return `Ah je vois ${prenom}... Explique-moi un peu plus, je veux bien comprendre pour t'aider. Tu parles du groupe ou de tes cours ?`;
 }
-
 async function demanderIA(messages) {
-  // 1) GROQ - le vrai cerveau maintenant
   if (GROQ_KEY) {
     try {
       const corps = JSON.stringify({ model: 'llama-3.3-70b-versatile', messages, temperature: 0.7, max_tokens: 500 });
@@ -252,8 +275,7 @@ async function demanderIA(messages) {
         if (txt && txt.trim().length > 1) return txt.trim();
       } else { console.log('Groq erreur status:', r.status); }
     } catch (e) { console.log('Groq erreur:', e.message); }
-  } else { console.log('Pas de GROQ_API_KEY, on utilise Pollinations'); }
-  // 2) Secours Pollinations
+  }
   try {
     const corps = JSON.stringify({ model: 'openai', messages });
     const r = await requete('https://text.pollinations.ai/openai', {
@@ -269,7 +291,6 @@ async function demanderIA(messages) {
   } catch (e) {}
   return null;
 }
-
 async function parlerIA(userId, prenom, message) {
   if (!memoireLongue.has(userId)) memoireLongue.set(userId, { infos: [] });
   const profil = memoireLongue.get(userId);
@@ -413,7 +434,7 @@ def('groupinfo', { groupe: true }, async ({ chat, rep }) => {
 });
 def('testadmin', { groupe: true }, async ({ chat, numero, auteur, isAdmin, rep }) => {
   const p = chat.participants.find((x) => numDe(x.id._serialized) === numero || x.id._serialized === auteur);
-  rep(`🔍 *TEST ADMIN*\n\nTon numéro : ${numero}\nTon LID : ${numDe(auteur)}\n${p ? `Trouvé : ${p.id._serialized} | admin WhatsApp = ${p.isAdmin}` : 'PAS TROUVÉ dans le groupe'}\nSuper-admin = ${SUPER_ADMINS.has(numero) || ADMIN_LIDS.has(numero) || ADMIN_LIDS.has(numDe(auteur))}\nRésultat : isAdmin = ${isAdmin}\nGroq = ${GROQ_KEY ? 'ON ✅' : 'OFF ❌ - ajoute GROQ_API_KEY'}`);
+  rep(`🔍 *TEST ADMIN*\n\nTon numéro : ${numero}\nTon LID : ${numDe(auteur)}\n${p ? `Trouvé : ${p.id._serialized} | admin WhatsApp = ${p.isAdmin}` : 'PAS TROUVÉ dans le groupe'}\nSuper-admin = ${SUPER_ADMINS.has(numero) || ADMIN_LIDS.has(numero) || ADMIN_LIDS.has(numDe(auteur)) || (data.adminsLids || []).includes(numDe(auteur))}\nRésultat : isAdmin = ${isAdmin}\nGroq = ${GROQ_KEY ? 'ON ✅' : 'OFF ❌ - ajoute GROQ_API_KEY'}`);
 });
 const ADM = { admin: true, groupe: true };
 def('tagall', ADM, async ({ chat, args }) => {
@@ -464,6 +485,33 @@ def('warnlist', ADM, async ({ chat, rep }) => {
   if (!mentions.length) txt += 'Aucun avertissement.';
   rep(txt, mentions);
 });
+// ----- NOUVEAU : Gestion des super-admins du bot -----
+def('addadmin', ADM, async ({ msg, chat, rep }) => {
+  const cible = msg.mentionedIds[0];
+  if (!cible) return rep('Usage : !addadmin @personne');
+  const lid = numDe(cible);
+  if (!data.adminsLids) data.adminsLids = [];
+  if (data.adminsLids.includes(lid) || ADMIN_LIDS.has(lid)) return rep(`@${lid} est déjà admin du bot.`, [cible]);
+  data.adminsLids.push(lid); sauver();
+  rep(`✅ @${lid} est maintenant super-admin du bot !\nIl peut utiliser toutes les commandes admin.`, [cible]);
+});
+def('deladmin', ADM, async ({ msg, chat, rep }) => {
+  const cible = msg.mentionedIds[0];
+  if (!cible) return rep('Usage : !deladmin @personne');
+  const lid = numDe(cible);
+  if (!data.adminsLids || !data.adminsLids.includes(lid)) return rep(`@${lid} n'est pas dans la liste des admins ajoutés.`, [cible]);
+  data.adminsLids = data.adminsLids.filter(x => x !== lid); sauver();
+  rep(`❌ @${lid} n'est plus super-admin du bot.`, [cible]);
+});
+def('adminlist', ADM, async ({ rep }) => {
+  const tous = [...new Set([...(data.adminsLids || []), ...ADMIN_LIDS])];
+  if (!tous.length) return rep('Aucun super-admin ajouté avec !addadmin.\nSeuls les ADMINS de Railway sont actifs.');
+  let txt = `👑 *SUPER-ADMINS DU BOT (${tous.length})*\n\n`;
+  const mentions = [];
+  for (const lid of tous) { txt += `• @${lid}\n`; mentions.push(lid + '@lid'); }
+  txt += `\nPour ajouter : !addadmin @personne\nPour enlever : !deladmin @personne`;
+  rep(txt, mentions);
+});
 function basculer(nom, cle, libelle) {
   def(nom, ADM, async ({ args, rep }) => {
     const a = args.toLowerCase().trim();
@@ -493,7 +541,7 @@ def('delmot', ADM, async ({ args, rep }) => {
   rep(`✅ Mot enlevé : "${mot}"`);
 });
 
-// ---------- Réponse IA avec anti-spam ----------
+// ---------- Réponse IA ----------
 async function repondreIA({ rep, chat, auteur, prenom }, question) {
   const maintenant = Date.now();
   if (maintenant - (dernierAppelIA.get(auteur) || 0) < 8000) return rep('Doucement ' + prenom + ' ⏳ attends quelques secondes avant ta prochaine question.');
@@ -516,7 +564,7 @@ async function traiter(msg) {
   const prenom = contact.pushname || contact.name || 'mon frère';
   const numero = normNum(contact.number || numDe(auteur));
   const estGroupe = chat.isGroup;
-  const isAdmin = estGroupe ? estAdmin(chat, numero, auteur) : (SUPER_ADMINS.has(numero) || ADMIN_LIDS.has(numero) || ADMIN_LIDS.has(numDe(auteur)));
+  const isAdmin = estGroupe ? estAdmin(chat, numero, auteur) : (SUPER_ADMINS.has(numero) || ADMIN_LIDS.has(numero) || ADMIN_LIDS.has(numDe(auteur)) || (data.adminsLids || []).includes(numDe(auteur)));
   const rep = (texte, mentions) => msg.reply(texte, undefined, mentions ? { mentions } : {});
   if (estGroupe && !isAdmin) { if (await moderer(msg, chat, auteur, body)) return; }
   if (!body.startsWith('!')) return;
