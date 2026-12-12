@@ -1,6 +1,6 @@
 // =====================================================================
-//  REATD-BOT v9 — LICENCE 1 REATD-U CI
-//  Fix timeout + Fix compatibilite + Fix "! warnlist"
+//  REATD-BOT v10 — LICENCE 1 REATD-U CI
+//  Fix démarrage 30000ms + Session v5 neuve
 // =====================================================================
 const fs = require('fs');
 const path = require('path');
@@ -90,11 +90,12 @@ async function getJSON(url) {
 }
 
 const client = new Client({
-  authStrategy: new LocalAuth({ clientId: 'atd-bot-v4' }),
+  authStrategy: new LocalAuth({ clientId: 'atd-bot-v5' }),
   puppeteer: {
     headless: true,
     protocolTimeout: 180000,
-    args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu', '--disable-extensions']
+    timeout: 120000,
+    args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu', '--disable-extensions', '--no-zygote', '--single-process', '--disable-background-networking']
   },
   authTimeoutMs: 0,
   qrMaxRetries: 0,
