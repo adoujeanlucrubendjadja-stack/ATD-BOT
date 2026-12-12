@@ -3,16 +3,20 @@ const qrcode = require('qrcode-terminal');
 const https = require('https');
 
 const client = new Client({
-  authStrategy: new LocalAuth(),
-  puppeteer: { headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu', '--disable-extensions'] },
-  webVersionCache: { type: 'remote', remotePath: 'https://raw.githubusercontent.com/wppconnect-team/wa-version/main/html/2.2412.54.html' },
+  authStrategy: new LocalAuth({ clientId: 'atd-bot-v2' }),
+  puppeteer: {
+    headless: true,
+    args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu', '--disable-extensions', '--no-zygote', '--single-process', '--disable-features=site-per-process']
+  },
+  webVersionCache: { type: 'none' },
   authTimeoutMs: 120000,
-  qrMaxRetries: 0
+  qrMaxRetries: 0,
+  takeoverOnConflict: true,
+  takeoverTimeoutMs: 0
 });
 
 const PAIRING_NUMBER = (process.env.PAIRING_NUMBER || '2250508420390').replace(/[^0-9]/g,'');
 
-// === CORRECTION CODE DE JUMELAGE ===
 let pairingDemande = false;
 client.on('qr', async (qr) => {
   console.log('QR recu, demande du code de jumelage...');
@@ -62,7 +66,6 @@ function getText(url) {
   });
 }
 
-// === FIX ADMIN V2 ===
 function estAdmin(chat, auteur) {
   try {
     const numAuteur = auteur.split('@')[0].replace(/[^0-9]/g,'');
@@ -83,7 +86,6 @@ function estSuperAdmin(auteur) {
   return false;
 }
 
-// === CERVEAU IA V2 ===
 async function parlerIA(userId, prenom, message) {
   if (!memoireLongue.has(userId)) memoireLongue.set(userId, { prenom: prenom, infos: [] });
   let profil = memoireLongue.get(userId);
@@ -91,19 +93,16 @@ async function parlerIA(userId, prenom, message) {
   const t = message.toLowerCase();
   if (t.includes('je m appelle') || t.includes("je m'appelle") || t.includes('moi c est')) profil.infos.push(message);
   if (t.includes('je suis en') || t.includes('licence') || t.includes('l1') || t.includes('l2')) profil.infos.push(message);
-
   if (!memoire.has(userId)) memoire.set(userId, []);
   let hist = memoire.get(userId);
   hist.push({ role: 'user', content: message });
   if (hist.length > 15) hist = hist.slice(-15);
   memoire.set(userId, hist);
-
   const contexte = `Tu es REATD-BOT, bot du groupe LICENCE 1 REATD-U CI en Côte d'Ivoire. Tu es un jeune ivoirien de 20 ans, sympa, drôle, intelligent. Tu parles français + nouchi naturellement (dja, c'est comment, faut pas, tchai, enjailler, go) mais tu restes poli, jamais d'insultes.
 REGLES: Groupe fermé 22h à 6h, pas de paris (1xbet, betclic), pas de TikTok, pas de liens, pas d'insultes, max 3 stickers en 1 min, 3 avertissements = expulsion.
 PERSONNE: Prénom ${profil.prenom}, Infos: ${profil.infos.join(' | ') || 'Rien encore'}
 STYLE: Réponds court 2-4 phrases sauf si cours demandé. Si cours (maths, info, anglais, compta), explique simplement avec un exemple. Ne dis JAMAIS "en tant qu'IA". Si tu ne sais pas, dis "demande à un admin".
 Conversation:\n` + hist.map(m => `${m.role === 'user' ? profil.prenom : 'BOT'}: ${m.content}`).join('\n') + `\nBOT:`;
-
   try {
     const rep = await getText(`https://text.pollinations.ai/${encodeURIComponent(contexte)}?model=openai`);
     let reponse = (rep || '').trim().slice(0, 1000);
@@ -183,7 +182,6 @@ client.on('message', async (msg) => {
   const texte = body.toLowerCase();
   const contact = await msg.getContact();
   const prenom = contact.pushname || contact.name || 'mon frère';
-
   if (chat.isGroup && !body.startsWith('!') && !body.startsWith('.')) {
     if (!memoireGroupe.has(chat.id._serialized)) memoireGroupe.set(chat.id._serialized, []);
     let arr = memoireGroupe.get(chat.id._serialized);
@@ -191,7 +189,6 @@ client.on('message', async (msg) => {
     if (arr.length > 100) arr = arr.slice(-100);
     memoireGroupe.set(chat.id._serialized, arr);
   }
-
   if (!chat.isGroup) {
     if (texte === '!menu' || texte === '.menu') { msg.reply(menuText()); return; }
     if (body.startsWith('!') || body.startsWith('.')) { if (await gererCommandes(msg, chat, auteur, body, texte)) return; }
@@ -200,10 +197,8 @@ client.on('message', async (msg) => {
     msg.reply(rep);
     return;
   }
-
   let isAdmin = estAdmin(chat, auteur);
   let isSuperAdmin = estSuperAdmin(auteur);
-
   const onLuiParle = msg.mentionedIds.includes(client.info.wid._serialized) || texte.startsWith('bot ') || texte.startsWith('bot,') || texte === 'bot';
   if (onLuiParle && !body.startsWith('!') && !body.startsWith('.')) {
     await chat.sendStateTyping();
@@ -212,11 +207,9 @@ client.on('message', async (msg) => {
     msg.reply(rep);
     return;
   }
-
   if (body.startsWith('!') || body.startsWith('.')) {
     const cmd = body.split(' ')[0].toLowerCase().replace('!','.'); 
     const args = body.slice(body.split(' ')[0].length).trim();
-
     if (cmd === '.menu') { msg.reply(menuText()); return; }
     if (cmd === '.ai') {
       if (!args) { msg.reply('Pose une question : !ai C\'est quoi la licence 1 ?'); return; }
@@ -262,7 +255,6 @@ client.on('message', async (msg) => {
     if (cmd === '.avertissements'){ msg.reply(`Tu as ${avertissements.get(chat.id._serialized + '_' + auteur)||0}/3 avertissements.`); return; }
     if (await gererCommandes(msg, chat, auteur, body, texte)) return;
   }
-
   if (!isAdmin) {
     if (msg.type === 'sticker' && antispamActif) {
       let liste = stickersEnvoyes.get(auteur) || []; let now = Date.now();
