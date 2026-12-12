@@ -101,9 +101,6 @@ async function demanderCodeJumelage() {
   pairingEnCours = false;
 }
 
-// Toutes les 30 secondes, si le bot n'est pas encore connecté, on redemande le code
-setInterval(() => { if (!botPret) demanderCodeJumelage(); }, 30000);
-
 client.on('qr', async (qr) => {
   console.log('QR reçu. Demande du code de jumelage...');
   qrcode.generate(qr, { small: true });
