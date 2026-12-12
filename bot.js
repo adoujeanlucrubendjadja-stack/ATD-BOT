@@ -1,12 +1,13 @@
 // =====================================================================
-//  REATD-BOT v6 — LICENCE 1 REATD-U CI
-//  Groq + LID + !addadmin + Fix jumelage
+//  REATD-BOT v7 — LICENCE 1 REATD-U CI
+//  Groq + LID + !addadmin + QR en vraie image
 // =====================================================================
 const fs = require('fs');
 const path = require('path');
 const https = require('https');
+const http = require('http');
 const { Client, LocalAuth } = require('whatsapp-web.js');
-const qrcode = require('qrcode-terminal');
+const QRCode = require('qrcode');
 
 try {
   for (const l of fs.readFileSync(path.join(__dirname, '.env'), 'utf8').split(/\r?\n/)) {
@@ -14,6 +15,21 @@ try {
     if (m && !(m[1] in process.env)) process.env[m[1]] = m[2].replace(/^["']|["']$/g, '');
   }
 } catch (e) {}
+
+// ---------- SERVEUR QR EN VRAIE IMAGE ----------
+let dernierQR = '';
+const serveur = http.createServer(async (req, res) => {
+  if (!dernierQR) {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    return res.end('<h1>Bot en ligne ✅ ou en attente...</h1><p>Rafraichis la page.</p><script>setTimeout(()=>location.reload(), 5000)</script>');
+  }
+  try {
+    const img = await QRCode.toDataURL(dernierQR, { width: 400, margin: 2 });
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(`<div style="text-align:center;font-family:sans-serif"><h1>Scanne ce QR avec WhatsApp</h1><img src="${img}" style="width:350px;height:350px"><p>WhatsApp > Appareils connectés > Connecter un appareil</p><p>La page se recharge toute seule.</p><script>setTimeout(()=>location.reload(), 10000)</script></div>`);
+  } catch (e) { res.end('Erreur QR'); }
+});
+serveur.listen(process.env.PORT || 3000, () => console.log('Serveur QR sur port', process.env.PORT || 3000));
 
 const UA = 'Mozilla/5.0';
 const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
@@ -28,7 +44,6 @@ function normNum(n) {
 }
 const SUPER_ADMINS = new Set((process.env.ADMINS || '').split(',').map(normNum).filter(Boolean));
 const ADMIN_LIDS = new Set((process.env.ADMIN_LIDS || '').split(',').map(s => s.trim()).filter(Boolean));
-const PAIRING_NUMBER = normNum(process.env.PAIRING_NUMBER);
 const GROQ_KEY = process.env.GROQ_API_KEY || process.env.AI_KEY || '';
 
 const FICHIER = path.join(__dirname, 'data.json');
@@ -75,7 +90,7 @@ async function getJSON(url) {
 }
 
 const client = new Client({
-  authStrategy: new LocalAuth({ clientId: 'atd-bot-v3' }),
+  authStrategy: new LocalAuth({ clientId: 'atd-bot-v4' }),
   puppeteer: { headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu', '--disable-extensions'] },
   authTimeoutMs: 0,
   qrMaxRetries: 0,
@@ -84,34 +99,14 @@ const client = new Client({
 });
 
 let botPret = false;
-let pairingEnCours = false;
-
-async function demanderCodeJumelage() {
-  if (!PAIRING_NUMBER || botPret || pairingEnCours) return;
-  pairingEnCours = true;
-  console.log('Je demande le code pour :', PAIRING_NUMBER);
-  const formats = [PAIRING_NUMBER, PAIRING_NUMBER.replace(/^225/, '')];
-  for (const num of formats) {
-    try {
-      console.log('Essai avec :', num);
-      const code = await client.requestPairingCode(num);
-      console.log(`\n====================\nCODE DE JUMELAGE POUR ${num} :\n${code}\nEntre ce code dans WhatsApp > Appareils connectés > Connecter avec un numéro\n====================\n`);
-      pairingEnCours = false;
-      return;
-    } catch (e) {
-      console.log('Echec avec', num, 'Erreur complète :', e);
-    }
-  }
-  pairingEnCours = false;
-}
 
 client.on('qr', async (qr) => {
-  console.log('QR reçu. Demande du code de jumelage...');
-  qrcode.generate(qr, { small: true });
-  setTimeout(() => demanderCodeJumelage(), 3000);
+  dernierQR = qr;
+  console.log('Nouveau QR généré. Ouvre le lien Railway pour le scanner.');
 });
 client.on('ready', () => {
   botPret = true;
+  dernierQR = '';
   console.log('Bot REATD-U CI en ligne ✅');
   verifierHeureGroupe();
 });
@@ -122,7 +117,7 @@ client.on('auth_failure', (m) => {
 client.on('disconnected', (r) => {
   console.log('Déconnecté :', r);
   botPret = false;
-  console.log('Reconnecte-toi avec le code dans les logs. Redeploy si besoin.');
+  console.log('Rouvre le lien Railway pour rescanner le QR.');
 });
 process.on('unhandledRejection', (e) => console.log('Rejet non géré :', e && e.message ? e.message : e));
 process.on('uncaughtException', (e) => console.log('Exception :', e && e.message ? e.message : e));
