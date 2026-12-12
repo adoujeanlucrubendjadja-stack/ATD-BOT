@@ -27,14 +27,14 @@ const numDe = (id) => String(id || '').split('@')[0].replace(/\D/g, '');
 function normNum(n) {
   let d = String(n || '').replace(/\D/g, '');
   if (d.length === 10 && d.startsWith('0')) d = '225' + d;
-  else if (d.length === 12 && d.startsWith('225')) d = '2250' + d.slice(3); // ancien format sans le 0
+  else if (d.length === 12 && d.startsWith('225')) d = '2250' + d.slice(3);
   return d;
 }
 
 const SUPER_ADMINS = new Set((process.env.ADMINS || '').split(',').map(normNum).filter(Boolean));
 const PAIRING_NUMBER = normNum(process.env.PAIRING_NUMBER);
 
-// ---------- Données sauvegardées (survivent au redémarrage) ----------
+// ---------- Données sauvegardées ----------
 const FICHIER = path.join(__dirname, 'data.json');
 const data = {
   avertissements: {},
@@ -42,7 +42,7 @@ const data = {
   antilink: true,
   antispam: true,
   welcome: true,
-  fermes: {}, // groupes fermés automatiquement par le bot (nuit)
+  fermes: {},
 };
 try { Object.assign(data, JSON.parse(fs.readFileSync(FICHIER, 'utf8'))); } catch (e) {}
 function sauver() {
@@ -52,7 +52,7 @@ function sauver() {
   } catch (e) { console.log('Sauvegarde impossible :', e.message); }
 }
 
-// ---------- Requêtes HTTP (timeout + redirections) ----------
+// ---------- Requêtes HTTP ----------
 function requete(url, { method = 'GET', headers = {}, body = null, timeout = 10000, redirections = 3 } = {}) {
   return new Promise((resolve, reject) => {
     const u = new URL(url);
@@ -81,12 +81,12 @@ async function getJSON(url) {
 
 // ---------- Client WhatsApp ----------
 const client = new Client({
-  authStrategy: new LocalAuth({ clientId: 'atd-bot-v2' }),
+  authStrategy: new LocalAuth({ clientId: 'atd-bot-v3' }),
   puppeteer: {
     headless: true,
     args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu', '--disable-extensions'],
   },
-  authTimeoutMs: 120000,
+  authTimeoutMs: 0,
   qrMaxRetries: 0,
   takeoverOnConflict: true,
   takeoverTimeoutMs: 0,
@@ -99,7 +99,7 @@ client.on('qr', async (qr) => {
   if (!PAIRING_NUMBER || pairingDemande) return;
   pairingDemande = true;
   try {
-    await new Promise((r) => setTimeout(r, 5000));
+    await new Promise((r) => setTimeout(r, 3000));
     const code = await client.requestPairingCode(PAIRING_NUMBER);
     console.log(`\n====================\nCODE DE JUMELAGE POUR ${PAIRING_NUMBER} :\n${code}\n====================\n`);
   } catch (e) {
@@ -120,7 +120,7 @@ function estAdmin(chat, numero, id) {
   return (chat.participants || []).some((p) => p.isAdmin && (numDe(p.id._serialized) === numero || p.id._serialized === id));
 }
 
-// ---------- Mots interdits / insultes (mots entiers, sans accents) ----------
+// ---------- Mots interdits / insultes ----------
 const INSULTES = ['idiot', 'con', 'imbecile', 'bete', 'fdp', 'pute', 'merde', 'connard', 'batard'];
 function contientMot(t, liste) {
   return liste.some((m) => new RegExp(`(^|[^a-z0-9])${echap(norm(m))}s?([^a-z0-9]|$)`).test(t));
@@ -142,7 +142,7 @@ async function ajouterAvertissement(userId, chat, raison) {
   sauver();
 }
 
-// ---------- Fermeture / ouverture automatique (par groupe, heure d'Abidjan) ----------
+// ---------- Fermeture / ouverture automatique ----------
 function heureAbidjan() {
   const h = new Intl.DateTimeFormat('fr-FR', { hour: 'numeric', hourCycle: 'h23', timeZone: 'Africa/Abidjan' }).format(new Date());
   return parseInt(h, 10) % 24;
@@ -223,8 +223,8 @@ function menuText() {
 }
 
 // ---------- IA conversationnelle ----------
-const memoire = new Map();       // historique court par utilisateur
-const memoireLongue = new Map(); // petit profil par utilisateur
+const memoire = new Map();
+const memoireLongue = new Map();
 const dernierAppelIA = new Map();
 const plafonner = (map, max) => { while (map.size > max) map.delete(map.keys().next().value); };
 
@@ -246,7 +246,6 @@ function repondreSecours(message, prenom) {
 }
 
 async function demanderIA(messages) {
-  // 1) POST (pas de limite de taille d'URL)
   try {
     const corps = JSON.stringify({ model: 'openai', messages });
     const r = await requete('https://text.pollinations.ai/openai', {
@@ -261,7 +260,6 @@ async function demanderIA(messages) {
       if (txt && txt.trim().length > 1) return txt.trim();
     }
   } catch (e) {}
-  // 2) Secours : GET avec un prompt court
   try {
     const court = messages.slice(0, 1).concat(messages.slice(-3)).map((m) => `${m.role}: ${m.content}`).join('\n') + '\nassistant:';
     const r = await requete(`https://text.pollinations.ai/${encodeURIComponent(court.slice(0, 1800))}?model=openai`, { timeout: 20000 });
@@ -279,13 +277,11 @@ async function parlerIA(userId, prenom, message) {
     if (profil.infos.length > 5) profil.infos.shift();
   }
   plafonner(memoireLongue, 500);
-
   const hist = memoire.get(userId) || [];
   hist.push({ role: 'user', content: `${prenom} : ${message}` });
   while (hist.length > 12) hist.shift();
   memoire.set(userId, hist);
   plafonner(memoire, 500);
-
   const messages = [{ role: 'system', content: `${SYSTEME}\nPERSONNE: prénom ${prenom}. Infos: ${profil.infos.join(' | ') || 'rien encore'}` }, ...hist];
   const brut = await demanderIA(messages);
   if (!brut) return repondreSecours(message, prenom);
@@ -303,7 +299,6 @@ const stickersEnvoyes = new Map();
 async function moderer(msg, chat, auteur, body) {
   const supprimer = async () => { try { await msg.delete(true); } catch (e) { console.log('Suppression impossible (bot pas admin ?)'); } };
   const num = numDe(auteur);
-
   if (msg.type === 'sticker') {
     if (!data.antispam) return false;
     const cle = chat.id._serialized + '|' + auteur;
@@ -320,7 +315,6 @@ async function moderer(msg, chat, auteur, body) {
     }
     return false;
   }
-
   const t = norm(body);
   if (!t) return false;
   if (data.antilink && /(https?:\/\/|tiktok\.com|vt\.tiktok)/.test(t)) { await supprimer(); await ajouterAvertissement(auteur, chat, 'Lien interdit'); return true; }
@@ -543,19 +537,17 @@ async function traiter(msg) {
   const isAdmin = estGroupe ? estAdmin(chat, numero, auteur) : SUPER_ADMINS.has(numero);
   const rep = (texte, mentions) => msg.reply(texte, undefined, mentions ? { mentions } : {});
 
-  // 1) Modération d'abord (les commandes ne la contournent plus)
   if (estGroupe && !isAdmin) {
     if (await moderer(msg, chat, auteur, body)) return;
   }
 
-  // 2) Commandes
   if (!body.startsWith('!')) return;
   const premier = body.split(/\s+/)[0];
   const nom = premier.slice(1).toLowerCase();
   const args = body.slice(premier.length).trim();
   const cmd = COMMANDES.get(nom);
 
-  if (!cmd) { // pas une commande : on parle à l'IA
+  if (!cmd) {
     const question = body.slice(1).trim();
     if (question.length < 2) return;
     return repondreIA({ rep, chat, auteur, prenom }, question);
