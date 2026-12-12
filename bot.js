@@ -1,6 +1,6 @@
 // =====================================================================
-//  REATD-BOT v8 — LICENCE 1 REATD-U CI
-//  Groq + LID + !addadmin + QR image + Fix message_create + Debug
+//  REATD-BOT v9 — LICENCE 1 REATD-U CI
+//  Fix timeout + Fix compatibilite + Fix "! warnlist"
 // =====================================================================
 const fs = require('fs');
 const path = require('path');
@@ -91,7 +91,11 @@ async function getJSON(url) {
 
 const client = new Client({
   authStrategy: new LocalAuth({ clientId: 'atd-bot-v4' }),
-  puppeteer: { headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu', '--disable-extensions'] },
+  puppeteer: {
+    headless: true,
+    protocolTimeout: 180000,
+    args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu', '--disable-extensions']
+  },
   authTimeoutMs: 0,
   qrMaxRetries: 0,
   takeoverOnConflict: true,
@@ -225,7 +229,7 @@ const QUIZ = [
 const LANGUES = { anglais: 'en', francais: 'fr', espagnol: 'es', allemand: 'de', arabe: 'ar', italien: 'it', portugais: 'pt', chinois: 'zh', russe: 'ru', japonais: 'ja', turc: 'tr', swahili: 'sw' };
 const REGLEMENT = "📜 Règlement : Fermé 22h-6h, pas de paris, pas de TikTok, pas de liens, pas d'insultes, max 3 stickers par minute. 3 avertissements = expulsion.";
 function menuText() {
-  return `📋 *REATD-BOT - MENU*\n\n💬 *POUR PARLER AVEC MOI*\nMets ! devant ta phrase\nEx : !salut tu vas bien ?\nEx : !c'est quoi la licence 1 ?\n\n🎭 *FUN*\n!blagues — Blague\n!quiz — Quiz (réponds avec !rep A)\n!dice — Dé\n!dare — Défi\n!compatibilite @a @b — Amour\n\n🔍 *MOTEUR DE RECHERCHE*\n!def <mot> — Définition\n!tr <langue> <texte> — Traduire (ex : !tr anglais Bonjour)\n!meteo <ville> — Météo\n!stik — Photo en sticker\n\n🛡️ *ADMIN*\n!tagall — Appeler tout le monde\n!kick @membre — Expulser\n!add <num> — Ajouter\n!promote / !demote\n!groupinfo — Infos groupe\n!warn @membre — Avertir\n!resetwarn @membre\n!warnlist — Liste warns\n!testadmin — Vérifier admin\n!addadmin @personne — Rendre admin du bot\n!deladmin @personne — Enlever admin du bot\n!adminlist — Voir les admins du bot\n!antilink on/off\n!antispam on/off\n!welcome on/off\n!fermer / !ouvrir\n!reglement\n\n🚫 *MOTS INTERDITS*\n!motlist — Voir mots interdits\n!addmot <mot> — Ajouter mot interdit\n!delmot <mot> — Enlever mot interdit`;
+  return `📋 *REATD-BOT - MENU*\n\n💬 *POUR PARLER AVEC MOI*\nMets ! devant ta phrase\nEx : !salut tu vas bien ?\nEx : !c'est quoi la licence 1 ?\n\n🎭 *FUN*\n!blagues — Blague\n!quiz — Quiz (réponds avec !rep A)\n!dice — Dé\n!dare — Défi\n!compatibilite @a @b — Amour (tague 2 vrais noms en bleu)\n\n🔍 *MOTEUR DE RECHERCHE*\n!def <mot> — Définition\n!tr <langue> <texte> — Traduire (ex : !tr anglais Bonjour)\n!meteo <ville> — Météo\n!stik — Photo en sticker\n\n🛡️ *ADMIN*\n!tagall — Appeler tout le monde\n!kick @membre — Expulser\n!add <num> — Ajouter\n!promote / !demote\n!groupinfo — Infos groupe\n!warn @membre — Avertir\n!resetwarn @membre\n!warnlist — Liste warns\n!testadmin — Vérifier admin\n!addadmin @personne — Rendre admin du bot\n!deladmin @personne — Enlever admin du bot\n!adminlist — Voir les admins du bot\n!antilink on/off\n!antispam on/off\n!welcome on/off\n!fermer / !ouvrir\n!reglement\n\n🚫 *MOTS INTERDITS*\n!motlist — Voir mots interdits\n!addmot <mot> — Ajouter mot interdit\n!delmot <mot> — Enlever mot interdit`;
 }
 
 const memoire = new Map();
@@ -368,7 +372,7 @@ def('rep', {}, async ({ rep, chat, args, prenom }) => {
 });
 def('compatibilite', { groupe: true }, async ({ msg, rep }) => {
   const m = msg.mentionedIds;
-  if (m.length < 2) return rep('!compatibilite @a @b');
+  if (m.length < 2) return rep('❌ Tu dois taguer 2 VRAIES personnes, pas écrire @a @b.\nExemple : tape !compatibilite puis @ et clique sur 2 noms, ils doivent devenir bleus.');
   const s = Math.floor(Math.random() * 101);
   rep(`💘 *COMPATIBILITÉ*\n@${numDe(m[0])} ❤️ @${numDe(m[1])}\n\n*${s}%* ${s > 80 ? "Faits l'un pour l'autre 😍" : s > 50 ? 'Il y a quelque chose 👀' : 'Juste amis 😅'}`, [m[0], m[1]]);
 });
@@ -428,7 +432,7 @@ def('tagall', ADM, async ({ chat, args }) => {
 });
 def('kick', ADM, async ({ msg, chat, args, rep }) => {
   const cible = msg.mentionedIds[0] || (args ? numeroVersId(args) : null);
-  if (!cible) return rep('!kick @membre');
+  if (!cible) return rep('!kick @membre - tague une vraie personne en bleu, pas @a');
   if (client.info && cible === client.info.wid._serialized) return rep('Je ne peux pas m\'expulser moi-même 😅');
   if (estAdmin(chat, numDe(cible), cible)) return rep('❌ On ne peut pas expulser un admin');
   try { await chat.removeParticipants([cible]); await chat.sendMessage(`👢 @${numDe(cible)} expulsé.`, { mentions: [cible] }); }
@@ -442,14 +446,14 @@ def('add', ADM, async ({ chat, args, rep }) => {
 for (const nom of ['promote', 'demote']) {
   def(nom, ADM, async ({ msg, chat, rep }) => {
     const cible = msg.mentionedIds[0];
-    if (!cible) return rep(`!${nom} @membre`);
+    if (!cible) return rep(`!${nom} @membre - tague une vraie personne en bleu`);
     try { if (nom === 'promote') await chat.promoteParticipants([cible]); else await chat.demoteParticipants([cible]); rep('✅ Fait !'); }
     catch (e) { rep('❌ Erreur, je dois être admin'); }
   });
 }
 def('warn', ADM, async ({ msg, chat, rep }) => {
   const cible = msg.mentionedIds[0];
-  if (!cible) return rep('!warn @membre');
+  if (!cible) return rep('!warn @membre - tague une vraie personne en bleu');
   await ajouterAvertissement(cible, chat, 'Avertissement admin');
 });
 def('resetwarn', ADM, async ({ msg, chat, rep }) => {
@@ -470,7 +474,7 @@ def('warnlist', ADM, async ({ chat, rep }) => {
 });
 def('addadmin', ADM, async ({ msg, chat, rep }) => {
   const cible = msg.mentionedIds[0];
-  if (!cible) return rep('Usage : !addadmin @personne');
+  if (!cible) return rep('Usage : !addadmin @personne - tague une vraie personne en bleu, pas @a');
   const lid = numDe(cible);
   if (!data.adminsLids) data.adminsLids = [];
   if (data.adminsLids.includes(lid) || ADMIN_LIDS.has(lid)) return rep(`@${lid} est déjà admin du bot.`, [cible]);
@@ -541,12 +545,9 @@ client.on('message_create', async (msg) => {
 });
 async function traiter(msg) {
   if (msg.isStatus || msg.from === 'status@broadcast') return;
-  const body = (msg.body || '').trim();
-  // DEBUG : on voit dans les logs Railway si le bot reçoit le message
-  try {
-    const c = await msg.getChat();
-    console.log('MESSAGE RECU :', body.slice(0, 50), '| de :', msg.author || msg.from, '| groupe :', c.isGroup, '| nom groupe :', c.name || '');
-  } catch (e) { console.log('MESSAGE RECU (sans chat) :', body.slice(0, 50)); }
+  let body = (msg.body || '').trim();
+  if (body.startsWith('! ')) body = '!' + body.slice(2).trimStart();
+  console.log('MESSAGE RECU :', body.slice(0, 50));
   if (msg.fromMe && !body.startsWith('!')) return;
   const chat = await msg.getChat();
   const auteur = msg.author || msg.from;
