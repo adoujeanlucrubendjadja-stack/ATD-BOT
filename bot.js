@@ -1,6 +1,6 @@
 // =====================================================================
-//  REATD-BOT v5 — LICENCE 1 REATD-U CI
-//  Groq + LID + !addadmin + Reconnexion facile
+//  REATD-BOT v6 — LICENCE 1 REATD-U CI
+//  Groq + LID + !addadmin + Fix jumelage
 // =====================================================================
 const fs = require('fs');
 const path = require('path');
@@ -8,7 +8,6 @@ const https = require('https');
 const { Client, LocalAuth } = require('whatsapp-web.js');
 const qrcode = require('qrcode-terminal');
 
-// ---------- Lecture .env ----------
 try {
   for (const l of fs.readFileSync(path.join(__dirname, '.env'), 'utf8').split(/\r?\n/)) {
     const m = l.match(/^\s*([A-Z_]+)\s*=\s*(.*?)\s*$/);
@@ -16,7 +15,6 @@ try {
   }
 } catch (e) {}
 
-// ---------- Outils ----------
 const UA = 'Mozilla/5.0';
 const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 const echap = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -33,7 +31,6 @@ const ADMIN_LIDS = new Set((process.env.ADMIN_LIDS || '').split(',').map(s => s.
 const PAIRING_NUMBER = normNum(process.env.PAIRING_NUMBER);
 const GROQ_KEY = process.env.GROQ_API_KEY || process.env.AI_KEY || '';
 
-// ---------- Données sauvegardées ----------
 const FICHIER = path.join(__dirname, 'data.json');
 const data = {
   avertissements: {},
@@ -51,7 +48,6 @@ function sauver() {
   catch (e) { console.log('Sauvegarde impossible :', e.message); }
 }
 
-// ---------- Requêtes HTTP ----------
 function requete(url, { method = 'GET', headers = {}, body = null, timeout = 10000, redirections = 3 } = {}) {
   return new Promise((resolve, reject) => {
     const u = new URL(url);
@@ -78,7 +74,6 @@ async function getJSON(url) {
   return { status: r.status, data: d };
 }
 
-// ---------- Client WhatsApp - RECONNEXION FACILE ----------
 const client = new Client({
   authStrategy: new LocalAuth({ clientId: 'atd-bot-v3' }),
   puppeteer: { headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu', '--disable-extensions'] },
@@ -94,10 +89,19 @@ let pairingEnCours = false;
 async function demanderCodeJumelage() {
   if (!PAIRING_NUMBER || botPret || pairingEnCours) return;
   pairingEnCours = true;
-  try {
-    const code = await client.requestPairingCode(PAIRING_NUMBER);
-    console.log(`\n====================\nCODE DE JUMELAGE POUR ${PAIRING_NUMBER} :\n${code}\nEntre ce code dans WhatsApp > Appareils connectés > Connecter avec un numéro\n====================\n`);
-  } catch (e) { console.log('Erreur demande code :', e.message); }
+  console.log('Je demande le code pour :', PAIRING_NUMBER);
+  const formats = [PAIRING_NUMBER, PAIRING_NUMBER.replace(/^225/, '')];
+  for (const num of formats) {
+    try {
+      console.log('Essai avec :', num);
+      const code = await client.requestPairingCode(num);
+      console.log(`\n====================\nCODE DE JUMELAGE POUR ${num} :\n${code}\nEntre ce code dans WhatsApp > Appareils connectés > Connecter avec un numéro\n====================\n`);
+      pairingEnCours = false;
+      return;
+    } catch (e) {
+      console.log('Echec avec', num, 'Erreur complète :', e);
+    }
+  }
   pairingEnCours = false;
 }
 
@@ -114,19 +118,15 @@ client.on('ready', () => {
 client.on('auth_failure', (m) => {
   console.log('Auth fail', m);
   botPret = false;
-  console.log('Je réessaie dans 10 secondes...');
-  setTimeout(() => { client.initialize().catch(() => {}); }, 10000);
 });
 client.on('disconnected', (r) => {
   console.log('Déconnecté :', r);
   botPret = false;
-  console.log('Reconnexion automatique dans 10 secondes...');
-  setTimeout(() => { client.initialize().catch(() => {}); }, 10000);
+  console.log('Reconnecte-toi avec le code dans les logs. Redeploy si besoin.');
 });
 process.on('unhandledRejection', (e) => console.log('Rejet non géré :', e && e.message ? e.message : e));
 process.on('uncaughtException', (e) => console.log('Exception :', e && e.message ? e.message : e));
 
-// ---------- Admins ----------
 function estAdmin(chat, numero, id) {
   if (SUPER_ADMINS.has(numero)) return true;
   if (ADMIN_LIDS.has(numero)) return true;
@@ -136,13 +136,11 @@ function estAdmin(chat, numero, id) {
   return (chat.participants || []).some((p) => p.isAdmin && (numDe(p.id._serialized) === numero || p.id._serialized === id || numDe(p.id._serialized) === numDe(id)));
 }
 
-// ---------- Mots interdits ----------
 const INSULTES = ['idiot', 'con', 'imbecile', 'bete', 'fdp', 'pute', 'merde', 'connard', 'batard'];
 function contientMot(t, liste) {
   return liste.some((m) => new RegExp(`(^|[^a-z0-9])${echap(norm(m))}s?([^a-z0-9]|$)`).test(t));
 }
 
-// ---------- Avertissements ----------
 async function ajouterAvertissement(userId, chat, raison) {
   const cle = chat.id._serialized + '|' + userId;
   const nb = (data.avertissements[cle] || 0) + 1;
@@ -158,7 +156,6 @@ async function ajouterAvertissement(userId, chat, raison) {
   sauver();
 }
 
-// ---------- Fermeture / ouverture ----------
 function heureAbidjan() {
   const h = new Intl.DateTimeFormat('fr-FR', { hour: 'numeric', hourCycle: 'h23', timeZone: 'Africa/Abidjan' }).format(new Date());
   return parseInt(h, 10) % 24;
@@ -196,7 +193,6 @@ client.on('group_join', async (n) => {
   } catch (e) { console.log('Bienvenue impossible :', e.message); }
 });
 
-// ---------- Contenus ----------
 const BLAGUES = [
   'Pourquoi les plongeurs plongent en arrière ? Sinon ils tombent dans le bateau 😂',
   'Que dit un bit à un autre bit ? On se retrouve dans le bus !',
@@ -237,7 +233,6 @@ function menuText() {
   return `📋 *REATD-BOT - MENU*\n\n💬 *POUR PARLER AVEC MOI*\nMets ! devant ta phrase\nEx : !salut tu vas bien ?\nEx : !c'est quoi la licence 1 ?\n\n🎭 *FUN*\n!blagues — Blague\n!quiz — Quiz (réponds avec !rep A)\n!dice — Dé\n!dare — Défi\n!compatibilite @a @b — Amour\n\n🔍 *MOTEUR DE RECHERCHE*\n!def <mot> — Définition\n!tr <langue> <texte> — Traduire (ex : !tr anglais Bonjour)\n!meteo <ville> — Météo\n!stik — Photo en sticker\n\n🛡️ *ADMIN*\n!tagall — Appeler tout le monde\n!kick @membre — Expulser\n!add <num> — Ajouter\n!promote / !demote\n!groupinfo — Infos groupe\n!warn @membre — Avertir\n!resetwarn @membre\n!warnlist — Liste warns\n!testadmin — Vérifier admin\n!addadmin @personne — Rendre admin du bot\n!deladmin @personne — Enlever admin du bot\n!adminlist — Voir les admins du bot\n!antilink on/off\n!antispam on/off\n!welcome on/off\n!fermer / !ouvrir\n!reglement\n\n🚫 *MOTS INTERDITS*\n!motlist — Voir mots interdits\n!addmot <mot> — Ajouter mot interdit\n!delmot <mot> — Enlever mot interdit`;
 }
 
-// ---------- IA - GROQ ----------
 const memoire = new Map();
 const memoireLongue = new Map();
 const dernierAppelIA = new Map();
@@ -311,10 +306,7 @@ async function parlerIA(userId, prenom, message) {
   return reponse;
 }
 
-// ---------- Quiz ----------
 const quizActifs = new Map();
-
-// ---------- Modération ----------
 const stickersEnvoyes = new Map();
 async function moderer(msg, chat, auteur, body) {
   const supprimer = async () => { try { await msg.delete(true); } catch (e) { console.log('Suppression impossible (bot pas admin ?)'); } };
@@ -343,7 +335,6 @@ async function moderer(msg, chat, auteur, body) {
   return false;
 }
 
-// ---------- Commandes ----------
 const COMMANDES = new Map();
 function def(noms, opts, run) { for (const n of [].concat(noms)) COMMANDES.set(n, { ...opts, run }); }
 const numeroVersId = (n) => normNum(n) + '@c.us';
@@ -482,7 +473,6 @@ def('warnlist', ADM, async ({ chat, rep }) => {
   if (!mentions.length) txt += 'Aucun avertissement.';
   rep(txt, mentions);
 });
-// ----- NOUVEAU : Gestion des super-admins du bot -----
 def('addadmin', ADM, async ({ msg, chat, rep }) => {
   const cible = msg.mentionedIds[0];
   if (!cible) return rep('Usage : !addadmin @personne');
@@ -538,7 +528,6 @@ def('delmot', ADM, async ({ args, rep }) => {
   rep(`✅ Mot enlevé : "${mot}"`);
 });
 
-// ---------- Réponse IA ----------
 async function repondreIA({ rep, chat, auteur, prenom }, question) {
   const maintenant = Date.now();
   if (maintenant - (dernierAppelIA.get(auteur) || 0) < 8000) return rep('Doucement ' + prenom + ' ⏳ attends quelques secondes avant ta prochaine question.');
@@ -548,15 +537,15 @@ async function repondreIA({ rep, chat, auteur, prenom }, question) {
   rep(await parlerIA(auteur, prenom, question));
 }
 
-// ---------- Réception des messages ----------
 client.on('message', async (msg) => {
   try { await traiter(msg); } catch (e) { console.log('Erreur message :', e.message); }
 });
 async function traiter(msg) {
-  if (msg.fromMe || msg.isStatus || msg.from === 'status@broadcast') return;
+  if (msg.isStatus || msg.from === 'status@broadcast') return;
+  const body = (msg.body || '').trim();
+  if (msg.fromMe && !body.startsWith('!')) return;
   const chat = await msg.getChat();
   const auteur = msg.author || msg.from;
-  const body = (msg.body || '').trim();
   const contact = await msg.getContact();
   const prenom = contact.pushname || contact.name || 'mon frère';
   const numero = normNum(contact.number || numDe(auteur));
