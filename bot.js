@@ -1,6 +1,6 @@
 // =====================================================================
-//  REATD-BOT v7 — LICENCE 1 REATD-U CI
-//  Groq + LID + !addadmin + QR en vraie image
+//  REATD-BOT v8 — LICENCE 1 REATD-U CI
+//  Groq + LID + !addadmin + QR image + Fix message_create + Debug
 // =====================================================================
 const fs = require('fs');
 const path = require('path');
@@ -535,9 +535,18 @@ async function repondreIA({ rep, chat, auteur, prenom }, question) {
 client.on('message', async (msg) => {
   try { await traiter(msg); } catch (e) { console.log('Erreur message :', e.message); }
 });
+client.on('message_create', async (msg) => {
+  if (!msg.fromMe) return;
+  try { await traiter(msg); } catch (e) { console.log('Erreur message_create :', e.message); }
+});
 async function traiter(msg) {
   if (msg.isStatus || msg.from === 'status@broadcast') return;
   const body = (msg.body || '').trim();
+  // DEBUG : on voit dans les logs Railway si le bot reçoit le message
+  try {
+    const c = await msg.getChat();
+    console.log('MESSAGE RECU :', body.slice(0, 50), '| de :', msg.author || msg.from, '| groupe :', c.isGroup, '| nom groupe :', c.name || '');
+  } catch (e) { console.log('MESSAGE RECU (sans chat) :', body.slice(0, 50)); }
   if (msg.fromMe && !body.startsWith('!')) return;
   const chat = await msg.getChat();
   const auteur = msg.author || msg.from;
