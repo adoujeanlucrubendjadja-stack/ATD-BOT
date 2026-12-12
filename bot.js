@@ -1,286 +1,568 @@
+// =====================================================================
+//  REATD-BOT v3 — Bot WhatsApp du groupe LICENCE 1 REATD-U CI
+//  Config : fichier .env à côté de ce fichier (voir .env.example)
+// =====================================================================
+const fs = require('fs');
+const path = require('path');
+const https = require('https');
 const { Client, LocalAuth } = require('whatsapp-web.js');
 const qrcode = require('qrcode-terminal');
-const https = require('https');
 
+// ---------- Lecture du fichier .env (sans dépendance) ----------
+try {
+  for (const l of fs.readFileSync(path.join(__dirname, '.env'), 'utf8').split(/\r?\n/)) {
+    const m = l.match(/^\s*([A-Z_]+)\s*=\s*(.*?)\s*$/);
+    if (m && !(m[1] in process.env)) process.env[m[1]] = m[2].replace(/^["']|["']$/g, '');
+  }
+} catch (e) {}
+
+// ---------- Outils généraux ----------
+const UA = 'Mozilla/5.0';
+const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+const echap = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const hasard = (tab) => tab[Math.floor(Math.random() * tab.length)];
+const numDe = (id) => String(id || '').split('@')[0].replace(/\D/g, '');
+
+// Numéros ivoiriens : 10 chiffres depuis 2021 (225 + 0X XX XX XX XX)
+function normNum(n) {
+  let d = String(n || '').replace(/\D/g, '');
+  if (d.length === 10 && d.startsWith('0')) d = '225' + d;
+  else if (d.length === 12 && d.startsWith('225')) d = '2250' + d.slice(3); // ancien format sans le 0
+  return d;
+}
+
+const SUPER_ADMINS = new Set((process.env.ADMINS || '').split(',').map(normNum).filter(Boolean));
+const PAIRING_NUMBER = normNum(process.env.PAIRING_NUMBER);
+
+// ---------- Données sauvegardées (survivent au redémarrage) ----------
+const FICHIER = path.join(__dirname, 'data.json');
+const data = {
+  avertissements: {},
+  motsInterdits: ['betclic', '1xbet', 'paris sportif', 'vente cheveux', 'promo', 'politique'],
+  antilink: true,
+  antispam: true,
+  welcome: true,
+  fermes: {}, // groupes fermés automatiquement par le bot (nuit)
+};
+try { Object.assign(data, JSON.parse(fs.readFileSync(FICHIER, 'utf8'))); } catch (e) {}
+function sauver() {
+  try {
+    fs.writeFileSync(FICHIER + '.tmp', JSON.stringify(data));
+    fs.renameSync(FICHIER + '.tmp', FICHIER);
+  } catch (e) { console.log('Sauvegarde impossible :', e.message); }
+}
+
+// ---------- Requêtes HTTP (timeout + redirections) ----------
+function requete(url, { method = 'GET', headers = {}, body = null, timeout = 10000, redirections = 3 } = {}) {
+  return new Promise((resolve, reject) => {
+    const u = new URL(url);
+    const req = https.request(u, { method, headers: { 'User-Agent': UA, ...headers } }, (res) => {
+      if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location && redirections > 0) {
+        res.resume();
+        return resolve(requete(new URL(res.headers.location, u).toString(), { method, headers, body, timeout, redirections: redirections - 1 }));
+      }
+      let d = '';
+      res.setEncoding('utf8');
+      res.on('data', (c) => (d += c));
+      res.on('end', () => resolve({ status: res.statusCode, body: d }));
+    });
+    req.setTimeout(timeout, () => req.destroy(new Error('timeout')));
+    req.on('error', reject);
+    if (body) req.write(body);
+    req.end();
+  });
+}
+async function getJSON(url) {
+  const r = await requete(url);
+  let d = null;
+  try { d = JSON.parse(r.body); } catch (e) {}
+  return { status: r.status, data: d };
+}
+
+// ---------- Client WhatsApp ----------
 const client = new Client({
   authStrategy: new LocalAuth({ clientId: 'atd-bot-v2' }),
   puppeteer: {
     headless: true,
-    args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu', '--disable-extensions', '--no-zygote', '--single-process', '--disable-features=site-per-process']
+    args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu', '--disable-extensions'],
   },
-  webVersionCache: { type: 'none' },
   authTimeoutMs: 120000,
   qrMaxRetries: 0,
   takeoverOnConflict: true,
-  takeoverTimeoutMs: 0
+  takeoverTimeoutMs: 0,
 });
-
-const PAIRING_NUMBER = (process.env.PAIRING_NUMBER || '2250508420390').replace(/[^0-9]/g,'');
 
 let pairingDemande = false;
 client.on('qr', async (qr) => {
-  console.log('QR recu, demande du code de jumelage...');
+  console.log('QR reçu.');
   qrcode.generate(qr, { small: true });
-  if (pairingDemande) return;
+  if (!PAIRING_NUMBER || pairingDemande) return;
   pairingDemande = true;
   try {
-    await new Promise(r => setTimeout(r, 5000));
+    await new Promise((r) => setTimeout(r, 5000));
     const code = await client.requestPairingCode(PAIRING_NUMBER);
-    console.log(`\n====================`);
-    console.log(`CODE DE JUMELAGE POUR ${PAIRING_NUMBER} :`);
-    console.log(code);
-    console.log(`====================\n`);
-    console.log(`Sur le telephone : WhatsApp > Appareils lies > Lier avec un numero > entre ce code`);
-  } catch(e) {
+    console.log(`\n====================\nCODE DE JUMELAGE POUR ${PAIRING_NUMBER} :\n${code}\n====================\n`);
+  } catch (e) {
     console.log('Erreur demande code :', e.message);
     pairingDemande = false;
   }
 });
 client.on('ready', () => { console.log('Bot REATD-U CI en ligne ✅'); pairingDemande = false; verifierHeureGroupe(); });
-client.on('auth_failure', m => console.log('Auth fail', m));
-client.on('disconnected', (r) => { console.log('Deconnecte :', r); pairingDemande = false; });
+client.on('auth_failure', (m) => console.log('Auth fail', m));
+client.on('disconnected', (r) => { console.log('Déconnecté :', r); pairingDemande = false; });
 
-const avertissements = new Map();
-const stickersEnvoyes = new Map();
-const memoire = new Map();
-const memoireLongue = new Map();
-const memoireGroupe = new Map();
+process.on('unhandledRejection', (e) => console.log('Rejet non géré :', e && e.message ? e.message : e));
+process.on('uncaughtException', (e) => console.log('Exception :', e && e.message ? e.message : e));
 
-const ADMINS = ['225702039307@c.us','225502406373@c.us','225143392002@c.us','225758519598@c.us','225798159848@c.us','225102605484@c.us'];
-let groupeDejaFerme = false;
-let antilinkActif = true;
-let antispamActif = true;
-let welcomeActif = true;
-
-const INSULTES = ['idiot','con','imbécile','bête','fdp','pute','merde','connard','batard','bâtard'];
-const MOTS_INTERDITS = ['betclic','1xbet','paris sportif','vente cheveux','promo','politique'];
-
-function getJSON(url) {
-  return new Promise((res, rej) => {
-    https.get(url, r => { let d=''; r.on('data',c=>d+=c); r.on('end',()=>{ try{res(JSON.parse(d))}catch(e){res(null)} }); }).on('error', rej);
-  });
-}
-function getText(url) {
-  return new Promise((res, rej) => {
-    https.get(url, {headers:{'User-Agent':'Mozilla/5.0'}}, r => { let d=''; r.on('data',c=>d+=c); r.on('end',()=>res(d)); }).on('error', rej);
-  });
+// ---------- Admins ----------
+function estAdmin(chat, numero, id) {
+  if (SUPER_ADMINS.has(numero)) return true;
+  return (chat.participants || []).some((p) => p.isAdmin && (numDe(p.id._serialized) === numero || p.id._serialized === id));
 }
 
-function estAdmin(chat, auteur) {
+// ---------- Mots interdits / insultes (mots entiers, sans accents) ----------
+const INSULTES = ['idiot', 'con', 'imbecile', 'bete', 'fdp', 'pute', 'merde', 'connard', 'batard'];
+function contientMot(t, liste) {
+  return liste.some((m) => new RegExp(`(^|[^a-z0-9])${echap(norm(m))}s?([^a-z0-9]|$)`).test(t));
+}
+
+// ---------- Avertissements ----------
+async function ajouterAvertissement(userId, chat, raison) {
+  const cle = chat.id._serialized + '|' + userId;
+  const nb = (data.avertissements[cle] || 0) + 1;
+  const nom = numDe(userId);
+  if (nb >= 3) {
+    await chat.sendMessage(`🚨 @${nom} 3/3 avertissements (${raison}). Expulsion.`, { mentions: [userId] });
+    try { await chat.removeParticipants([userId]); } catch (e) { console.log('Expulsion impossible (bot pas admin ?)'); }
+    delete data.avertissements[cle];
+  } else {
+    data.avertissements[cle] = nb;
+    await chat.sendMessage(`⚠️ Avertissement ${nb}/3 pour @${nom} : ${raison}`, { mentions: [userId] });
+  }
+  sauver();
+}
+
+// ---------- Fermeture / ouverture automatique (par groupe, heure d'Abidjan) ----------
+function heureAbidjan() {
+  const h = new Intl.DateTimeFormat('fr-FR', { hour: 'numeric', hourCycle: 'h23', timeZone: 'Africa/Abidjan' }).format(new Date());
+  return parseInt(h, 10) % 24;
+}
+async function verifierHeureGroupe() {
+  let chats;
+  try { chats = await client.getChats(); } catch (e) { return; }
+  const heure = heureAbidjan();
+  const nuit = heure >= 22 || heure < 6;
+  for (const chat of chats) {
+    if (!chat.isGroup) continue;
+    const id = chat.id._serialized;
+    try {
+      if (nuit && !data.fermes[id]) {
+        await chat.setMessagesAdminsOnly(true);
+        data.fermes[id] = true; sauver();
+        await chat.sendMessage("🌙 *GROUPE FERMÉ* 🌙\nIl est 22h. Fermé jusqu'à 6h. Seuls les admins peuvent parler.");
+      } else if (!nuit && data.fermes[id]) {
+        await chat.setMessagesAdminsOnly(false);
+        delete data.fermes[id]; sauver();
+        await chat.sendMessage('☀️ *GROUPE OUVERT* ☀️\nIl est 6h. Vous pouvez parler !');
+      }
+    } catch (e) { console.log('Fermeture/ouverture impossible pour', chat.name, '(bot pas admin ?)'); }
+  }
+}
+setInterval(verifierHeureGroupe, 60 * 1000);
+
+client.on('group_join', async (n) => {
   try {
-    const numAuteur = auteur.split('@')[0].replace(/[^0-9]/g,'');
-    for (let p of chat.participants) {
-      const numP = (p.id.user || p.id._serialized.split('@')[0]).replace(/[^0-9]/g,'');
-      if (numP === numAuteur && p.isAdmin) return true;
-      if (p.id._serialized === auteur && p.isAdmin) return true;
+    if (!data.welcome) return;
+    const chat = await n.getChat();
+    for (const id of n.recipientIds) {
+      await chat.sendMessage(`👋 Bienvenue @${numDe(id)} dans LICENCE 1 REATD-U CI !\nPrésente-toi : Nom, Filière.\nGroupe fermé 22h-6h. Tape !menu`, { mentions: [id] });
     }
-    for (let a of ADMINS) { if (a.split('@')[0].replace(/[^0-9]/g,'') === numAuteur) return true; }
-  } catch(e){}
-  return false;
+  } catch (e) { console.log('Bienvenue impossible :', e.message); }
+});
+
+// ---------- Contenus ----------
+const BLAGUES = [
+  'Pourquoi les plongeurs plongent en arrière ? Sinon ils tombent dans le bateau 😂',
+  'Que dit un bit à un autre bit ? On se retrouve dans le bus !',
+  'Quel est le comble pour un électricien ? De ne pas être au courant !',
+  "Pourquoi les poissons n'aiment pas le foot ? Ils ont peur des filets !",
+  "Toto : Maman, à l'école on m'appelle dictionnaire ! Pourquoi ? Parce que je connais tous les mots... sauf les réponses 😅",
+  'Pourquoi les développeurs confondent Halloween et Noël ? Parce que Oct 31 = Dec 25 😂',
+  "Un SQL entre dans un bar, s'approche de deux tables et demande : je peux vous joindre ? 😄",
+  "Pourquoi l'ordinateur est allé chez le médecin ? Il avait un virus 🦠",
+  'Quel est le comble pour un jardinier ? De raconter des salades !',
+  'Pourquoi les maths sont tristes ? Parce qu\'elles ont trop de problèmes 😅',
+];
+const DEFIS = [
+  'Envoie un vocal où tu chantes 🎤',
+  'Change ta photo de profil pendant 1h 😂',
+  'Fais un compliment à la personne avant toi ❤️',
+  'Écris ton prénom à l\'envers 3 fois',
+  'Envoie ta chanson préférée du moment 🎶',
+  'Raconte ton souvenir de classe le plus drôle 😂',
+  'Parle en nouchi pendant 10 minutes 🇨🇮',
+  'Dis 3 qualités de la personne qui a écrit juste avant toi',
+];
+const QUIZ = [
+  { q: "Capitale politique et administrative de la Côte d'Ivoire ?", a: 'Yamoussoukro', opts: ['Abidjan', 'Yamoussoukro', 'Bouaké', 'Korhogo'] },
+  { q: '12 x 8 = ?', a: '96', opts: ['86', '96', '108', '88'] },
+  { q: 'Plus grand océan ?', a: 'Pacifique', opts: ['Atlantique', 'Indien', 'Pacifique', 'Arctique'] },
+  { q: "Monnaie utilisée en Côte d'Ivoire ?", a: 'Franc CFA', opts: ['Euro', 'Franc CFA', 'Dollar', 'Naira'] },
+  { q: 'HTML signifie ?', a: 'HyperText Markup Language', opts: ['HyperText Markup Language', 'High Tech Modern Language', 'Home Tool Markup Language', 'Hyper Transfer Markup Link'] },
+  { q: 'Racine carrée de 144 ?', a: '12', opts: ['10', '12', '14', '16'] },
+  { q: "Symbole chimique de l'or ?", a: 'Au', opts: ['Ag', 'Au', 'Or', 'Fe'] },
+  { q: 'Qui a écrit « Les Soleils des indépendances » ?', a: 'Ahmadou Kourouma', opts: ['Ahmadou Kourouma', 'Bernard Dadié', 'Tierno Monénembo', 'Léopold Sédar Senghor'] },
+  { q: '2 puissance 10 = ?', a: '1024', opts: ['512', '1024', '2048', '1000'] },
+  { q: 'Le nombre binaire 1010 vaut en décimal ?', a: '10', opts: ['8', '10', '12', '14'] },
+];
+const LANGUES = { anglais: 'en', francais: 'fr', espagnol: 'es', allemand: 'de', arabe: 'ar', italien: 'it', portugais: 'pt', chinois: 'zh', russe: 'ru', japonais: 'ja', turc: 'tr', swahili: 'sw' };
+const REGLEMENT = "📜 Règlement : Fermé 22h-6h, pas de paris, pas de TikTok, pas de liens, pas d'insultes, max 3 stickers par minute. 3 avertissements = expulsion.";
+
+function menuText() {
+  return `📋 *REATD-BOT - MENU*\n\n💬 *POUR PARLER AVEC MOI*\nMets ! devant ta phrase\nEx : !salut tu vas bien ?\nEx : !c'est quoi la licence 1 ?\n\n🎭 *FUN*\n!blagues — Blague\n!quiz — Quiz (réponds avec !rep A)\n!dice — Dé\n!dare — Défi\n!compatibilite @a @b — Amour\n\n🔍 *MOTEUR DE RECHERCHE*\n!def <mot> — Définition\n!tr <langue> <texte> — Traduire (ex : !tr anglais Bonjour)\n!meteo <ville> — Météo\n!stik — Photo en sticker\n\n🛡️ *ADMIN*\n!tagall — Appeler tout le monde\n!kick @membre — Expulser\n!add <num> — Ajouter\n!promote / !demote\n!groupinfo — Infos groupe\n!warn @membre — Avertir\n!resetwarn @membre\n!warnlist — Liste warns\n!testadmin — Vérifier admin\n!antilink on/off\n!antispam on/off\n!welcome on/off\n!fermer / !ouvrir\n!reglement\n\n🚫 *MOTS INTERDITS*\n!motlist — Voir mots interdits\n!addmot <mot> — Ajouter mot interdit\n!delmot <mot> — Enlever mot interdit`;
 }
-function estSuperAdmin(auteur) {
+
+// ---------- IA conversationnelle ----------
+const memoire = new Map();       // historique court par utilisateur
+const memoireLongue = new Map(); // petit profil par utilisateur
+const dernierAppelIA = new Map();
+const plafonner = (map, max) => { while (map.size > max) map.delete(map.keys().next().value); };
+
+const SYSTEME = `Tu es REATD-BOT, bot du groupe LICENCE 1 REATD-U CI en Côte d'Ivoire. Tu es un jeune ivoirien de 20 ans, sympa, drôle, intelligent. Tu parles français + nouchi naturellement (dja, c'est comment, faut pas, tchai, enjailler, go) mais tu restes poli, jamais d'insultes.
+REGLES DU GROUPE: fermé de 22h à 6h, pas de paris (1xbet, betclic), pas de TikTok, pas de liens, pas d'insultes, max 3 stickers en 1 min, 3 avertissements = expulsion.
+STYLE: Réponds court (2-4 phrases) sauf si un cours est demandé. Si on te demande un cours (maths, info, anglais, compta), explique simplement avec un exemple. Si tu ne sais pas, dis "demande à un admin".`;
+
+const aMot = (t, mots) => mots.some((m) => new RegExp(`(^|[^a-z0-9])${echap(m)}([^a-z0-9]|$)`).test(t));
+function repondreSecours(message, prenom) {
+  const t = norm(message);
+  if (aMot(t, ['bonjour', 'salut', 'yo', 'cc', 'coucou', 'bonsoir'])) return `Salut ${prenom} ! 👋 C'est comment ? Tu vas bien ? Tu as besoin de quoi ?`;
+  if (aMot(t, ['ca va'])) return `Je vais bien oh ${prenom}, merci ! Et toi même, c'est comment ? Tu as cours aujourd'hui ?`;
+  if (aMot(t, ['qui es tu', 'ton nom'])) return "Moi c'est REATD-BOT 🤖, le bot du groupe LICENCE 1. Tape !menu pour voir tout ce que je sais faire.";
+  if (aMot(t, ['merci'])) return `De rien ${prenom} 😊 C'est mon travail.`;
+  if (aMot(t, ['cours', 'examen', 'reviser'])) return `Dis-moi c'est quel cours qui te fatigue ${prenom} ? Maths, info, anglais ? Explique-moi ce que tu n'as pas compris.`;
+  if (aMot(t, ['blague'])) return '🤣 ' + hasard(BLAGUES);
+  if (aMot(t, ['reglement', 'regle', 'regles'])) return REGLEMENT;
+  return `Ah je vois ${prenom}... Explique-moi un peu plus, je veux bien comprendre pour t'aider. Tu parles du groupe ou de tes cours ?`;
+}
+
+async function demanderIA(messages) {
+  // 1) POST (pas de limite de taille d'URL)
   try {
-    const n = auteur.split('@')[0].replace(/[^0-9]/g,'');
-    for (let a of ADMINS) { if (a.split('@')[0].replace(/[^0-9]/g,'') === n) return true; }
-  } catch(e){}
-  return false;
+    const corps = JSON.stringify({ model: 'openai', messages });
+    const r = await requete('https://text.pollinations.ai/openai', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(corps) },
+      body: corps,
+      timeout: 20000,
+    });
+    if (r.status === 200) {
+      const j = JSON.parse(r.body);
+      const txt = j && j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content;
+      if (txt && txt.trim().length > 1) return txt.trim();
+    }
+  } catch (e) {}
+  // 2) Secours : GET avec un prompt court
+  try {
+    const court = messages.slice(0, 1).concat(messages.slice(-3)).map((m) => `${m.role}: ${m.content}`).join('\n') + '\nassistant:';
+    const r = await requete(`https://text.pollinations.ai/${encodeURIComponent(court.slice(0, 1800))}?model=openai`, { timeout: 20000 });
+    if (r.status === 200 && r.body.trim().length > 1) return r.body.trim();
+  } catch (e) {}
+  return null;
 }
 
 async function parlerIA(userId, prenom, message) {
-  if (!memoireLongue.has(userId)) memoireLongue.set(userId, { prenom: prenom, infos: [] });
-  let profil = memoireLongue.get(userId);
-  profil.prenom = prenom;
-  const t = message.toLowerCase();
-  if (t.includes('je m appelle') || t.includes("je m'appelle") || t.includes('moi c est')) profil.infos.push(message);
-  if (t.includes('je suis en') || t.includes('licence') || t.includes('l1') || t.includes('l2')) profil.infos.push(message);
-  if (!memoire.has(userId)) memoire.set(userId, []);
-  let hist = memoire.get(userId);
-  hist.push({ role: 'user', content: message });
-  if (hist.length > 15) hist = hist.slice(-15);
+  if (!memoireLongue.has(userId)) memoireLongue.set(userId, { infos: [] });
+  const profil = memoireLongue.get(userId);
+  const t = norm(message);
+  if (/(^|[^a-z])(je m'?appelle|moi c'?est)([^a-z]|$)/.test(t) || /(^|[^a-z0-9])(je suis en|licence|l1|l2)([^a-z0-9]|$)/.test(t)) {
+    profil.infos.push(message.slice(0, 200));
+    if (profil.infos.length > 5) profil.infos.shift();
+  }
+  plafonner(memoireLongue, 500);
+
+  const hist = memoire.get(userId) || [];
+  hist.push({ role: 'user', content: `${prenom} : ${message}` });
+  while (hist.length > 12) hist.shift();
   memoire.set(userId, hist);
-  const contexte = `Tu es REATD-BOT, bot du groupe LICENCE 1 REATD-U CI en Côte d'Ivoire. Tu es un jeune ivoirien de 20 ans, sympa, drôle, intelligent. Tu parles français + nouchi naturellement (dja, c'est comment, faut pas, tchai, enjailler, go) mais tu restes poli, jamais d'insultes.
-REGLES: Groupe fermé 22h à 6h, pas de paris (1xbet, betclic), pas de TikTok, pas de liens, pas d'insultes, max 3 stickers en 1 min, 3 avertissements = expulsion.
-PERSONNE: Prénom ${profil.prenom}, Infos: ${profil.infos.join(' | ') || 'Rien encore'}
-STYLE: Réponds court 2-4 phrases sauf si cours demandé. Si cours (maths, info, anglais, compta), explique simplement avec un exemple. Ne dis JAMAIS "en tant qu'IA". Si tu ne sais pas, dis "demande à un admin".
-Conversation:\n` + hist.map(m => `${m.role === 'user' ? profil.prenom : 'BOT'}: ${m.content}`).join('\n') + `\nBOT:`;
-  try {
-    const rep = await getText(`https://text.pollinations.ai/${encodeURIComponent(contexte)}?model=openai`);
-    let reponse = (rep || '').trim().slice(0, 1000);
-    if (!reponse || reponse.length < 2 || reponse.toLowerCase().includes('404') || reponse.toLowerCase().includes('not found')) throw new Error('vide');
-    hist.push({ role: 'assistant', content: reponse });
-    memoire.set(userId, hist);
-    return reponse;
-  } catch(e) {
-    if (t.includes('bonjour') || t.includes('salut') || t.includes('yo') || t.includes('cc')) return `Salut ${profil.prenom} ! 👋 C'est comment ? Tu vas bien ? Tu as besoin de quoi ?`;
-    if (t.includes('ça va') || t.includes('ca va')) return `Je vais bien oh ${profil.prenom}, merci ! Et toi même, c'est comment ? Tu as cours aujourd'hui ?`;
-    if (t.includes('qui es tu') || t.includes('ton nom')) return `Moi c'est REATD-BOT 🤖, le bot du groupe LICENCE 1. Tape !menu pour voir tout ce que je sais faire.`;
-    if (t.includes('merci')) return `De rien ${profil.prenom} 😊 C'est mon travail.`;
-    if (t.includes('cours') || t.includes('examen') || t.includes('reviser') || t.includes('réviser')) return `Dis-moi c'est quel cours qui te fatigue ${profil.prenom} ? Maths, info, anglais ? Explique-moi ce que tu n'as pas compris.`;
-    if (t.includes('blague')) return `Pourquoi les poissons n'aiment pas le foot ? Ils ont peur des filets ! 😂 Tu veux une autre ?`;
-    if (t.includes('reglement') || t.includes('règlement') || t.includes('regle')) return `📜 Règlement : Fermé 22h-6h, pas de paris, pas de TikTok, pas d'insultes, max 3 stickers. 3 avertissements = expulsion.`;
-    return `Ah je vois ${profil.prenom}... Explique-moi un peu plus, je veux bien comprendre pour t'aider.`;
-  }
+  plafonner(memoire, 500);
+
+  const messages = [{ role: 'system', content: `${SYSTEME}\nPERSONNE: prénom ${prenom}. Infos: ${profil.infos.join(' | ') || 'rien encore'}` }, ...hist];
+  const brut = await demanderIA(messages);
+  if (!brut) return repondreSecours(message, prenom);
+  const reponse = brut.slice(0, 1000);
+  hist.push({ role: 'assistant', content: reponse });
+  while (hist.length > 12) hist.shift();
+  return reponse;
 }
 
-async function ajouterAvertissement(userId, chat, raison) {
-  let nb = (avertissements.get(chat.id._serialized + '_' + userId) || 0) + 1;
-  avertissements.set(chat.id._serialized + '_' + userId, nb);
-  if (nb >= 3) {
-    await chat.sendMessage(`🚨 @${userId.split('@')[0]} 3/3 avertissements (${raison}). Expulsion.`, { mentions: [userId] });
-    try { await chat.removeParticipants([userId]); } catch(e){}
-    avertissements.delete(chat.id._serialized + '_' + userId);
-  } else {
-    await chat.sendMessage(`⚠️ Avertissement ${nb}/3 pour @${userId.split('@')[0]} : ${raison}`, { mentions: [userId] });
-  }
-}
+// ---------- Quiz ----------
+const quizActifs = new Map();
 
-async function verifierHeureGroupe() {
-  try {
-    const chats = await client.getChats();
-    for (let chat of chats) {
-      if (!chat.isGroup) continue;
-      const heure = new Date().getHours();
-      const doitEtreFerme = (heure >= 22 || heure < 6);
-      if (doitEtreFerme && !groupeDejaFerme) {
-        await chat.setMessagesAdminsOnly(true);
-        await chat.sendMessage('🌙 *GROUPE FERMÉ* 🌙\nIl est 22h. Fermé jusqu\'à 6h. Seuls les admins peuvent parler.');
-        groupeDejaFerme = true;
-      }
-      if (!doitEtreFerme && groupeDejaFerme) {
-        await chat.setMessagesAdminsOnly(false);
-        await chat.sendMessage('☀️ *GROUPE OUVERT* ☀️\nIl est 6h. Vous pouvez parler !');
-        groupeDejaFerme = false;
-      }
+// ---------- Modération ----------
+const stickersEnvoyes = new Map();
+async function moderer(msg, chat, auteur, body) {
+  const supprimer = async () => { try { await msg.delete(true); } catch (e) { console.log('Suppression impossible (bot pas admin ?)'); } };
+  const num = numDe(auteur);
+
+  if (msg.type === 'sticker') {
+    if (!data.antispam) return false;
+    const cle = chat.id._serialized + '|' + auteur;
+    const now = Date.now();
+    const liste = (stickersEnvoyes.get(cle) || []).filter((x) => now - x < 60000);
+    liste.push(now);
+    stickersEnvoyes.set(cle, liste);
+    if (liste.length > 3) {
+      await supprimer();
+      await chat.sendMessage(`🚫 @${num} Plus de 3 stickers en 1 min !`, { mentions: [auteur] });
+      await ajouterAvertissement(auteur, chat, 'Spam stickers');
+      stickersEnvoyes.delete(cle);
+      return true;
     }
-  } catch(e){}
-}
-setInterval(verifierHeureGroupe, 60*1000);
-
-client.on('group_join', async (n) => {
-  if (!welcomeActif) return;
-  const chat = await n.getChat();
-  for (let id of n.recipientIds) chat.sendMessage(`👋 Bienvenue @${id.split('@')[0]} dans LICENCE 1 REATD-U CI !\nPrésente-toi : Nom, Filière.\nGroupe fermé 22h-6h. Tape !menu`, { mentions: [id] });
-});
-
-const BLAGUES = ["Pourquoi les plongeurs plongent en arrière ? Sinon ils tombent dans le bateau 😂","Que dit un bit à un autre bit ? On se retrouve dans le bus !","Quel est le comble pour un électricien ? De ne pas être au courant !","Pourquoi les poissons n'aiment pas le foot ? Ils ont peur des filets !","Toto : Maman à l'école on m'appelle dictionnaire ! Pourquoi ? Parce que je connais tous les mots... sauf les réponses 😅"];
-const DEFIS = ["Envoie un vocal où tu chantes 🎤","Change ta photo de profil pendant 1h 😂","Fais un compliment à la personne avant toi ❤️","Écris ton prénom à l'envers 3 fois"];
-const QUIZ = [
-  {q:"Capitale de la Côte d'Ivoire ?", a:"Yamoussoukro", opts:["Abidjan","Yamoussoukro","Bouaké","Korhogo"]},
-  {q:"12 x 8 = ?", a:"96", opts:["86","96","108","88"]},
-  {q:"Plus grand océan ?", a:"Pacifique", opts:["Atlantique","Indien","Pacifique","Arctique"]},
-];
-
-function menuText() {
-  return `📋 *REATD-BOT - MENU*\n\n💬 *DISCUSSION*\nParle-moi normalement ! En privé je réponds à tout.\nDans le groupe : @Bot + ta question\n🤖 *!ai <question>* — Parler à l'IA\n📋 *!resume* — Résumer le groupe\n🔍 *!testadmin* — Vérifier si tu es admin\n\n🎭 *!blagues* — Blague\n❓ *!quiz* — Quiz\n🎲 *!dice* — Dé\n💘 *!compatibilite @a @b*\n🎯 *!dare* — Défi\n📖 *!def <mot>* — Définition\n🌐 *!tr <langue> <texte>* — Traduire\n🎭 *!stik* — Photo en sticker\n🌤️ *!meteo <ville>* — Météo\n\n🛡️ *ADMIN*\n📢 *!tagall* | 👢 *!kick @membre* | ➕ *!add <num>*\n👑 *!promote / !demote* | 📊 *!groupinfo*\n⚠️ *!warn @membre* | 🔄 *!resetwarn @membre* | 📋 *!warnlist*\n🔗 *!antilink on/off* | ⚡ *!antispam on/off*\n👋 *!welcome on/off* | 🔒 *!fermer* | 🔓 *!ouvrir*`;
-}
-
-client.on('message', async (msg) => {
-  if (msg.fromMe) return;
-  const chat = await msg.getChat();
-  const auteur = msg.author || msg.from;
-  const body = msg.body.trim();
-  const texte = body.toLowerCase();
-  const contact = await msg.getContact();
-  const prenom = contact.pushname || contact.name || 'mon frère';
-  if (chat.isGroup && !body.startsWith('!') && !body.startsWith('.')) {
-    if (!memoireGroupe.has(chat.id._serialized)) memoireGroupe.set(chat.id._serialized, []);
-    let arr = memoireGroupe.get(chat.id._serialized);
-    arr.push(`${prenom}: ${body.slice(0,150)}`);
-    if (arr.length > 100) arr = arr.slice(-100);
-    memoireGroupe.set(chat.id._serialized, arr);
+    return false;
   }
-  if (!chat.isGroup) {
-    if (texte === '!menu' || texte === '.menu') { msg.reply(menuText()); return; }
-    if (body.startsWith('!') || body.startsWith('.')) { if (await gererCommandes(msg, chat, auteur, body, texte)) return; }
-    await chat.sendStateTyping();
-    const rep = await parlerIA(auteur, prenom, body);
-    msg.reply(rep);
-    return;
-  }
-  let isAdmin = estAdmin(chat, auteur);
-  let isSuperAdmin = estSuperAdmin(auteur);
-  const onLuiParle = msg.mentionedIds.includes(client.info.wid._serialized) || texte.startsWith('bot ') || texte.startsWith('bot,') || texte === 'bot';
-  if (onLuiParle && !body.startsWith('!') && !body.startsWith('.')) {
-    await chat.sendStateTyping();
-    const question = body.replace(/bot/gi, '').trim() || 'salut';
-    const rep = await parlerIA(auteur, prenom, question);
-    msg.reply(rep);
-    return;
-  }
-  if (body.startsWith('!') || body.startsWith('.')) {
-    const cmd = body.split(' ')[0].toLowerCase().replace('!','.'); 
-    const args = body.slice(body.split(' ')[0].length).trim();
-    if (cmd === '.menu') { msg.reply(menuText()); return; }
-    if (cmd === '.ai') {
-      if (!args) { msg.reply('Pose une question : !ai C\'est quoi la licence 1 ?'); return; }
-      await chat.sendStateTyping();
-      const rep = await parlerIA(auteur, prenom, args);
-      msg.reply(rep); return;
-    }
-    if (cmd === '.testadmin') {
-      let numMoi = auteur.split('@')[0].replace(/[^0-9]/g,'');
-      let trouve = chat.participants.find(p => (p.id.user || '').replace(/[^0-9]/g,'') === numMoi || p.id._serialized === auteur);
-      let info = trouve ? `Trouvé : ${trouve.id._serialized} | isAdmin WhatsApp = ${trouve.isAdmin}` : 'PAS TROUVÉ dans participants';
-      msg.reply(`🔍 *TEST ADMIN*\n\nTon numéro : ${auteur}\n${info}\nMon calcul : isAdmin = ${isAdmin}\nSuperAdmin = ${isSuperAdmin}\n\nSi isAdmin = true, je te reconnais.`);
-      return;
-    }
-    if (cmd === '.resume' || cmd === '.résumé') {
-      let msgs = memoireGroupe.get(chat.id._serialized) || [];
-      if (msgs.length === 0) { msg.reply('Aucun message à résumer pour le moment.'); return; }
-      await chat.sendStateTyping();
-      let promptResume = `Tu es REATD-BOT. Résume cette conversation de groupe en français ivoirien, en 5-6 lignes max, sujets principaux, qui a parlé de quoi, et une petite blague à la fin. Messages:\n${msgs.slice(-50).join('\n')}`;
-      try {
-        let r = await getText(`https://text.pollinations.ai/${encodeURIComponent(promptResume)}?model=openai`);
-        if (!r || r.toLowerCase().includes('404')) throw new Error('vide');
-        msg.reply(`📋 *RÉSUMÉ DU GROUPE*\n\n${r.trim().slice(0,1000)}`);
-      } catch(e) {
-        msg.reply(`📋 *RÉSUMÉ*\n\nIl y a eu ${msgs.length} messages. Derniers sujets :\n${msgs.slice(-10).join('\n')}`);
-      }
-      return;
-    }
-    if (cmd === '.tagall') { if(!isAdmin){msg.reply('❌ Admin seulement');return;} let txt=`📢 *ANNONCE*\n${args||'À tous :'}\n\n`; let mentions=[]; for(let p of chat.participants){txt+=`@${p.id.user} `; mentions.push(p.id._serialized);} await chat.sendMessage(txt,{mentions}); return; }
-    if (cmd === '.kick') { if(!isAdmin){msg.reply('❌ Admin seulement');return;} let cible=msg.mentionedIds[0]||(args?args.replace(/[^0-9]/g,'')+'@c.us':null); if(!cible){msg.reply('!kick @membre');return;} if(estAdmin(chat, cible)){msg.reply('❌ On ne peut pas expulser un admin');return;} await chat.removeParticipants([cible]); await chat.sendMessage(`👢 @${cible.split('@')[0]} expulsé.`,{mentions:[cible]}); return; }
-    if (cmd === '.add') { if(!isAdmin){msg.reply('❌ Admin seulement');return;} let num=args.replace(/[^0-9]/g,''); if(!num){msg.reply('!add 0702039307');return;} try{await chat.addParticipants([num+'@c.us']); msg.reply('➕ Ajouté !');}catch(e){msg.reply('❌ Impossible de l\'ajouter');} return; }
-    if (cmd === '.promote' || cmd === '.demote') { if(!isAdmin){msg.reply('❌ Admin seulement');return;} let cible=msg.mentionedIds[0]; if(!cible){msg.reply('!promote @membre');return;} try{if(cmd==='.promote') await chat.promoteParticipants([cible]); else await chat.demoteParticipants([cible]); msg.reply('✅ Fait !');}catch(e){msg.reply('❌ Erreur, je dois être admin');} return; }
-    if (cmd === '.groupinfo') { let admins=chat.participants.filter(p=>p.isAdmin).map(p=>`@${p.id.user}`).join(', '); msg.reply(`📊 *INFOS*\nNom : ${chat.name}\nMembres : ${chat.participants.length}\nAdmins : ${admins}`); return; }
-    if (cmd === '.antilink'){ if(!isAdmin)return; antilinkActif=args==='on'; msg.reply(`🔗 Anti-lien ${antilinkActif?'ON ✅':'OFF ❌'}`); return; }
-    if (cmd === '.antispam'){ if(!isAdmin)return; antispamActif=args==='on'; msg.reply(`⚡ Anti-spam ${antispamActif?'ON ✅':'OFF ❌'}`); return; }
-    if (cmd === '.welcome'){ if(!isAdmin)return; welcomeActif=args==='on'; msg.reply(`👋 Bienvenue ${welcomeActif?'ON ✅':'OFF ❌'}`); return; }
-    if (cmd === '.warn') { if(!isAdmin){msg.reply('❌ Admin seulement');return;} let cible=msg.mentionedIds[0]; if(!cible){msg.reply('!warn @membre');return;} await ajouterAvertissement(cible, chat, 'Avertissement admin'); return; }
-    if (cmd === '.resetwarn') { if(!isAdmin){msg.reply('❌ Admin seulement');return;} let cible=msg.mentionedIds[0]; if(!cible){msg.reply('!resetwarn @membre');return;} avertissements.delete(chat.id._serialized + '_' + cible); msg.reply(`✅ Warns de @${cible.split('@')[0]} réinitialisés.`,{mentions:[cible]}); return; }
-    if (cmd === '.warnlist') { if(!isAdmin){msg.reply('❌ Admin seulement');return;} let txt='📋 *WARNLIST*\n\n'; let found=false; for(let [k,v] of avertissements){ if(k.startsWith(chat.id._serialized)){ let uid=k.split('_')[1]; txt+=`@${uid.split('@')[0]} : ${v}/3\n`; found=true; } } if(!found) txt+='Aucun avertissement.'; msg.reply(txt); return; }
-    if (cmd === '.fermer'){ if(!isAdmin)return; await chat.setMessagesAdminsOnly(true); msg.reply('🔒 Fermé'); return; }
-    if (cmd === '.ouvrir'){ if(!isAdmin)return; await chat.setMessagesAdminsOnly(false); msg.reply('🔓 Ouvert'); return; }
-    if (cmd === '.reglement'){ msg.reply('📜 Règlement : Fermé 22h-6h, pas de paris, pas de TikTok, pas d\'insultes, max 3 stickers. 3 avertissements = expulsion.'); return; }
-    if (cmd === '.avertissements'){ msg.reply(`Tu as ${avertissements.get(chat.id._serialized + '_' + auteur)||0}/3 avertissements.`); return; }
-    if (await gererCommandes(msg, chat, auteur, body, texte)) return;
-  }
-  if (!isAdmin) {
-    if (msg.type === 'sticker' && antispamActif) {
-      let liste = stickersEnvoyes.get(auteur) || []; let now = Date.now();
-      liste = liste.filter(t => now - t < 60000); liste.push(now); stickersEnvoyes.set(auteur, liste);
-      if (liste.length > 3) { await msg.delete(true); chat.sendMessage(`🚫 @${prenom} Plus de 3 stickers en 1 min !`, { mentions: [auteur] }); ajouterAvertissement(auteur, chat, 'Spam stickers'); stickersEnvoyes.set(auteur, []); }
-      return;
-    }
-    if (antilinkActif && (texte.includes('http://') || texte.includes('https://') || texte.includes('tiktok.com') || texte.includes('vt.tiktok'))) { await msg.delete(true); ajouterAvertissement(auteur, chat, 'Lien interdit'); return; }
-    for (let m of MOTS_INTERDITS) if (texte.includes(m)) { await msg.delete(true); ajouterAvertissement(auteur, chat, 'Hors-sujet'); return; }
-    for (let i of INSULTES) if (texte.includes(i)) { await msg.delete(true); ajouterAvertissement(auteur, chat, 'Insulte'); return; }
-  }
-});
 
-async function gererCommandes(msg, chat, auteur, body, texte) {
-  const cmd = body.split(' ')[0].toLowerCase().replace('!','.');
-  const args = body.slice(body.split(' ')[0].length).trim();
-  if (cmd === '.blagues') { msg.reply('🤣 ' + BLAGUES[Math.floor(Math.random()*BLAGUES.length)]); return true; }
-  if (cmd === '.dice') { const n=Math.floor(Math.random()*6)+1; msg.reply(`🎲 Tu as fait *${n}* ${n===6?'🎉 JACKPOT !':''}`); return true; }
-  if (cmd === '.dare') { msg.reply('🎯 *DÉFI :*\n' + DEFIS[Math.floor(Math.random()*DEFIS.length)]); return true; }
-  if (cmd === '.quiz') { const q=QUIZ[Math.floor(Math.random()*QUIZ.length)]; let txt=`❓ *QUIZ*\n\n${q.q}\n\n`; q.opts.forEach((o,i)=> txt+=`${['A','B','C','D'][i]}. ${o}\n`); msg.reply(txt); setTimeout(()=> msg.reply(`✅ Réponse : *${q.a}*`),10000); return true; }
-  if (cmd === '.compatibilite') { const m=msg.mentionedIds; if(m.length<2){msg.reply('!compatibilite @a @b');return true;} const s=Math.floor(Math.random()*101); msg.reply(`💘 *COMPATIBILITÉ*\n@${m[0].split('@')[0]} ❤️ @${m[1].split('@')[0]}\n\n*${s}%* ${s>80?'Faits l\'un pour l\'autre 😍':s>50?'Il y a quelque chose 👀':'Juste amis 😅'}`); return true; }
-  if (cmd === '.stik') { if(msg.hasMedia){const media=await msg.downloadMedia(); await chat.sendMessage(media,{sendMediaAsSticker:true});} else if(msg.hasQuotedMsg){const q=await msg.getQuotedMessage(); if(q.hasMedia){const media=await q.downloadMedia(); await chat.sendMessage(media,{sendMediaAsSticker:true});}} else msg.reply('Envoie une photo avec !stik'); return true; }
-  if (cmd === '.def') { if(!args){msg.reply('!def informatique');return true;} const d=await getJSON(`https://fr.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(args)}`); if(!d||!d.extract) msg.reply('❌ Pas trouvé'); else msg.reply(`📖 *${d.title}*\n\n${d.extract.slice(0,800)}`); return true; }
-  if (cmd === '.tr') { const p=args.split(' '); if(p.length<2){msg.reply('!tr en Bonjour');return true;} const lang=p[0]; const txt=p.slice(1).join(' '); try{const d=await getJSON(`https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${lang}&dt=t&q=${encodeURIComponent(txt)}`); msg.reply(`🌐 (${lang}) :\n${d[0][0][0]}`);}catch(e){msg.reply('❌ Erreur');} return true; }
-  if (cmd === '.meteo') { if(!args){msg.reply('!meteo Abidjan');return true;} try{const d=await getJSON(`https://wttr.in/${encodeURIComponent(args)}?format=j1`); const c=d.current_condition[0]; msg.reply(`🌤️ *Météo ${args}*\n🌡️ ${c.temp_C}°C\n💧 Humidité ${c.humidity}%\n☁️ ${c.weatherDesc[0].value}`);}catch(e){msg.reply('❌ Ville introuvable');} return true; }
+  const t = norm(body);
+  if (!t) return false;
+  if (data.antilink && /(https?:\/\/|tiktok\.com|vt\.tiktok)/.test(t)) { await supprimer(); await ajouterAvertissement(auteur, chat, 'Lien interdit'); return true; }
+  if (contientMot(t, data.motsInterdits)) { await supprimer(); await ajouterAvertissement(auteur, chat, 'Hors-sujet'); return true; }
+  if (contientMot(t, INSULTES)) { await supprimer(); await ajouterAvertissement(auteur, chat, 'Insulte'); return true; }
   return false;
 }
 
-client.initialize();
+// ---------- Commandes ----------
+const COMMANDES = new Map();
+function def(noms, opts, run) { for (const n of [].concat(noms)) COMMANDES.set(n, { ...opts, run }); }
+const numeroVersId = (n) => normNum(n) + '@c.us';
+
+def('menu', {}, async ({ rep }) => rep(menuText()));
+def('reglement', {}, async ({ rep }) => rep(REGLEMENT));
+def('ai', {}, async ({ rep, args, auteur, prenom, chat }) => {
+  if (!args) return rep('Pose une question : !salut tu vas bien ?');
+  await repondreIA({ rep, chat, auteur, prenom }, args);
+});
+def('blagues', {}, async ({ rep }) => rep('🤣 ' + hasard(BLAGUES)));
+def('dice', {}, async ({ rep }) => { const n = Math.floor(Math.random() * 6) + 1; rep(`🎲 Tu as fait *${n}* ${n === 6 ? '🎉 JACKPOT !' : ''}`); });
+def('dare', {}, async ({ rep }) => rep('🎯 *DÉFI :*\n' + hasard(DEFIS)));
+
+def('quiz', {}, async ({ rep, chat }) => {
+  const id = chat.id._serialized;
+  if (quizActifs.has(id)) return rep('Un quiz est déjà en cours ! Réponds avec !rep A, B, C ou D.');
+  const q = hasard(QUIZ);
+  const opts = [...q.opts].sort(() => Math.random() - 0.5);
+  const lettre = 'ABCD'[opts.indexOf(q.a)];
+  let txt = `❓ *QUIZ*\n\n${q.q}\n\n`;
+  opts.forEach((o, i) => (txt += `${'ABCD'[i]}. ${o}\n`));
+  txt += '\nRéponds avec *!rep A* (ou B, C, D) — 30 secondes ⏳';
+  const quiz = { lettre, reponse: q.a };
+  quizActifs.set(id, quiz);
+  await rep(txt);
+  setTimeout(() => {
+    if (quizActifs.get(id) === quiz) {
+      quizActifs.delete(id);
+      chat.sendMessage(`⏰ Temps écoulé ! La réponse était : *${lettre}. ${quiz.reponse}*`).catch(() => {});
+    }
+  }, 30000);
+});
+def('rep', {}, async ({ rep, chat, args, prenom }) => {
+  const quiz = quizActifs.get(chat.id._serialized);
+  if (!quiz) return rep("Pas de quiz en cours. Tape !quiz pour en lancer un.");
+  const l = args.trim().toUpperCase().charAt(0);
+  if (!'ABCD'.includes(l) || !l) return rep('Réponds avec !rep A, B, C ou D.');
+  if (l === quiz.lettre) {
+    quizActifs.delete(chat.id._serialized);
+    rep(`🎉 Bravo ${prenom} ! C'était *${quiz.lettre}. ${quiz.reponse}*`);
+  } else rep(`❌ Raté ${prenom}, essaie encore !`);
+});
+
+def('compatibilite', { groupe: true }, async ({ msg, rep }) => {
+  const m = msg.mentionedIds;
+  if (m.length < 2) return rep('!compatibilite @a @b');
+  const s = Math.floor(Math.random() * 101);
+  rep(`💘 *COMPATIBILITÉ*\n@${numDe(m[0])} ❤️ @${numDe(m[1])}\n\n*${s}%* ${s > 80 ? "Faits l'un pour l'autre 😍" : s > 50 ? 'Il y a quelque chose 👀' : 'Juste amis 😅'}`, [m[0], m[1]]);
+});
+
+def('stik', {}, async ({ msg, chat, rep }) => {
+  try {
+    const source = msg.hasMedia ? msg : msg.hasQuotedMsg ? await msg.getQuotedMessage() : null;
+    if (!source || !source.hasMedia) return rep('Envoie ou cite une image avec !stik');
+    const media = await source.downloadMedia();
+    await chat.sendMessage(media, { sendMediaAsSticker: true, stickerName: 'REATD-BOT', stickerAuthor: 'L1 REATD-U CI' });
+  } catch (e) { rep("❌ Impossible de créer le sticker (essaie avec une image).") ; }
+});
+
+def('def', {}, async ({ args, rep }) => {
+  if (!args) return rep('!def informatique');
+  try {
+    const { status, data: d } = await getJSON(`https://fr.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(args)}`);
+    if (status === 404 || !d || !d.extract) return rep(`Désolé, je n'ai pas trouvé "${args}". Essaie un autre mot.`);
+    if (d.type === 'disambiguation') return rep(`"${args}" a plusieurs sens. Précise un peu plus (ex : ${args} informatique).`);
+    rep(`📖 *${d.title}*\n\n${d.extract.slice(0, 800)}`);
+  } catch (e) { rep('Je n\'arrive pas à chercher pour le moment, réessaie plus tard.'); }
+});
+
+def('tr', {}, async ({ args, rep }) => {
+  const p = args.split(/\s+/);
+  if (p.length < 2) return rep('!tr anglais Bonjour tout le monde');
+  const l = norm(p[0]);
+  const code = LANGUES[l] || (/^[a-z]{2}(-[a-z]{2})?$/.test(l) ? l : null);
+  if (!code) return rep(`Langue inconnue. Essaie : ${Object.keys(LANGUES).join(', ')} (ou un code comme en, es).`);
+  try {
+    const { data: d } = await getJSON(`https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${code}&dt=t&q=${encodeURIComponent(p.slice(1).join(' '))}`);
+    if (!d || !Array.isArray(d[0])) throw new Error('vide');
+    rep(`🌐 (${code}) :\n${d[0].map((x) => x[0]).join('')}`);
+  } catch (e) { rep('Désolé, traduction impossible pour le moment.'); }
+});
+
+def('meteo', {}, async ({ args, rep }) => {
+  if (!args) return rep('!meteo Abidjan');
+  try {
+    const { data: d } = await getJSON(`https://wttr.in/${encodeURIComponent(args)}?format=j1`);
+    if (!d || !d.current_condition) return rep(`Je ne trouve pas la ville "${args}". Essaie Abidjan.`);
+    const c = d.current_condition[0];
+    rep(`🌤️ *Météo ${args}*\n🌡️ ${c.temp_C}°C\n💧 Humidité ${c.humidity}%\n☁️ ${c.weatherDesc[0].value}`);
+  } catch (e) { rep('Le service météo ne répond pas, réessaie dans un moment.'); }
+});
+
+def('avertissements', { groupe: true }, async ({ chat, auteur, rep }) => rep(`Tu as ${data.avertissements[chat.id._serialized + '|' + auteur] || 0}/3 avertissements.`));
+def('groupinfo', { groupe: true }, async ({ chat, rep }) => {
+  const admins = chat.participants.filter((p) => p.isAdmin);
+  rep(`📊 *INFOS*\nNom : ${chat.name}\nMembres : ${chat.participants.length}\nAdmins : ${admins.map((p) => '@' + numDe(p.id._serialized)).join(', ')}`, admins.map((p) => p.id._serialized));
+});
+def('testadmin', { groupe: true }, async ({ chat, numero, auteur, isAdmin, rep }) => {
+  const p = chat.participants.find((x) => numDe(x.id._serialized) === numero || x.id._serialized === auteur);
+  rep(`🔍 *TEST ADMIN*\n\nTon numéro : ${numero}\n${p ? `Trouvé : ${p.id._serialized} | admin WhatsApp = ${p.isAdmin}` : 'PAS TROUVÉ dans le groupe'}\nSuper-admin = ${SUPER_ADMINS.has(numero)}\nRésultat : isAdmin = ${isAdmin}`);
+});
+
+// ----- Admin -----
+const ADM = { admin: true, groupe: true };
+def('tagall', ADM, async ({ chat, args }) => {
+  let txt = `📢 *ANNONCE*\n${args || 'À tous :'}\n\n`;
+  const mentions = [];
+  for (const p of chat.participants) { txt += `@${numDe(p.id._serialized)} `; mentions.push(p.id._serialized); }
+  await chat.sendMessage(txt, { mentions });
+});
+def('kick', ADM, async ({ msg, chat, args, rep }) => {
+  const cible = msg.mentionedIds[0] || (args ? numeroVersId(args) : null);
+  if (!cible) return rep('!kick @membre');
+  if (client.info && cible === client.info.wid._serialized) return rep('Je ne peux pas m\'expulser moi-même 😅');
+  if (estAdmin(chat, numDe(cible), cible)) return rep('❌ On ne peut pas expulser un admin');
+  try {
+    await chat.removeParticipants([cible]);
+    await chat.sendMessage(`👢 @${numDe(cible)} expulsé.`, { mentions: [cible] });
+  } catch (e) { rep('❌ Impossible (je dois être admin du groupe).'); }
+});
+def('add', ADM, async ({ chat, args, rep }) => {
+  const num = normNum(args);
+  if (!num) return rep('!add 0702039307');
+  try { await chat.addParticipants([num + '@c.us']); rep('➕ Ajouté !'); } catch (e) { rep("❌ Impossible de l'ajouter (numéro invalide, ou je ne suis pas admin)."); }
+});
+for (const nom of ['promote', 'demote']) {
+  def(nom, ADM, async ({ msg, chat, rep }) => {
+    const cible = msg.mentionedIds[0];
+    if (!cible) return rep(`!${nom} @membre`);
+    try {
+      if (nom === 'promote') await chat.promoteParticipants([cible]); else await chat.demoteParticipants([cible]);
+      rep('✅ Fait !');
+    } catch (e) { rep('❌ Erreur, je dois être admin'); }
+  });
+}
+def('warn', ADM, async ({ msg, chat, rep }) => {
+  const cible = msg.mentionedIds[0];
+  if (!cible) return rep('!warn @membre');
+  await ajouterAvertissement(cible, chat, 'Avertissement admin');
+});
+def('resetwarn', ADM, async ({ msg, chat, rep }) => {
+  const cible = msg.mentionedIds[0];
+  if (!cible) return rep('!resetwarn @membre');
+  delete data.avertissements[chat.id._serialized + '|' + cible]; sauver();
+  rep(`✅ Warns de @${numDe(cible)} réinitialisés.`, [cible]);
+});
+def('warnlist', ADM, async ({ chat, rep }) => {
+  let txt = '📋 *WARNLIST*\n\n';
+  const mentions = [];
+  for (const [k, v] of Object.entries(data.avertissements)) {
+    const [cid, uid] = k.split('|');
+    if (cid === chat.id._serialized) { txt += `@${numDe(uid)} : ${v}/3\n`; mentions.push(uid); }
+  }
+  if (!mentions.length) txt += 'Aucun avertissement.';
+  rep(txt, mentions);
+});
+function basculer(nom, cle, libelle) {
+  def(nom, ADM, async ({ args, rep }) => {
+    const a = args.toLowerCase().trim();
+    if (a !== 'on' && a !== 'off') return rep(`Utilise : !${nom} on  ou  !${nom} off`);
+    data[cle] = a === 'on'; sauver();
+    rep(`${libelle} ${data[cle] ? 'ON ✅' : 'OFF ❌'}`);
+  });
+}
+basculer('antilink', 'antilink', '🔗 Anti-lien');
+basculer('antispam', 'antispam', '⚡ Anti-spam');
+basculer('welcome', 'welcome', '👋 Bienvenue');
+def('fermer', ADM, async ({ chat, rep }) => { try { await chat.setMessagesAdminsOnly(true); rep('🔒 Fermé'); } catch (e) { rep('❌ Je dois être admin.'); } });
+def('ouvrir', ADM, async ({ chat, rep }) => { try { await chat.setMessagesAdminsOnly(false); rep('🔓 Ouvert'); } catch (e) { rep('❌ Je dois être admin.'); } });
+def('motlist', ADM, async ({ rep }) => rep(`🚫 *MOTS INTERDITS (${data.motsInterdits.length})*\n\n${data.motsInterdits.map((m) => `• ${m}`).join('\n')}\n\nPour ajouter : !addmot <mot>\nPour enlever : !delmot <mot>`));
+def('addmot', ADM, async ({ args, rep }) => {
+  const mot = args.toLowerCase().trim();
+  if (!mot) return rep('!addmot paris');
+  if (data.motsInterdits.includes(mot)) return rep(`Le mot "${mot}" est déjà interdit.`);
+  data.motsInterdits.push(mot); sauver();
+  rep(`✅ Mot ajouté : "${mot}"\nMaintenant si quelqu'un l'écrit, il aura un avertissement.`);
+});
+def('delmot', ADM, async ({ args, rep }) => {
+  const mot = args.toLowerCase().trim();
+  if (!mot) return rep('!delmot paris');
+  if (!data.motsInterdits.includes(mot)) return rep(`Le mot "${mot}" n'est pas dans la liste.`);
+  data.motsInterdits = data.motsInterdits.filter((m) => m !== mot); sauver();
+  rep(`✅ Mot enlevé : "${mot}"`);
+});
+
+// ---------- Réponse IA avec anti-spam ----------
+async function repondreIA({ rep, chat, auteur, prenom }, question) {
+  const maintenant = Date.now();
+  if (maintenant - (dernierAppelIA.get(auteur) || 0) < 8000) return rep('Doucement ' + prenom + ' ⏳ attends quelques secondes avant ta prochaine question.');
+  dernierAppelIA.set(auteur, maintenant);
+  plafonner(dernierAppelIA, 1000);
+  try { await chat.sendStateTyping(); } catch (e) {}
+  rep(await parlerIA(auteur, prenom, question));
+}
+
+// ---------- Réception des messages ----------
+client.on('message', async (msg) => {
+  try { await traiter(msg); } catch (e) { console.log('Erreur message :', e.message); }
+});
+
+async function traiter(msg) {
+  if (msg.fromMe || msg.isStatus || msg.from === 'status@broadcast') return;
+  const chat = await msg.getChat();
+  const auteur = msg.author || msg.from;
+  const body = (msg.body || '').trim();
+  const contact = await msg.getContact();
+  const prenom = contact.pushname || contact.name || 'mon frère';
+  const numero = normNum(contact.number || numDe(auteur));
+  const estGroupe = chat.isGroup;
+  const isAdmin = estGroupe ? estAdmin(chat, numero, auteur) : SUPER_ADMINS.has(numero);
+  const rep = (texte, mentions) => msg.reply(texte, undefined, mentions ? { mentions } : {});
+
+  // 1) Modération d'abord (les commandes ne la contournent plus)
+  if (estGroupe && !isAdmin) {
+    if (await moderer(msg, chat, auteur, body)) return;
+  }
+
+  // 2) Commandes
+  if (!body.startsWith('!')) return;
+  const premier = body.split(/\s+/)[0];
+  const nom = premier.slice(1).toLowerCase();
+  const args = body.slice(premier.length).trim();
+  const cmd = COMMANDES.get(nom);
+
+  if (!cmd) { // pas une commande : on parle à l'IA
+    const question = body.slice(1).trim();
+    if (question.length < 2) return;
+    return repondreIA({ rep, chat, auteur, prenom }, question);
+  }
+  if (cmd.groupe && !estGroupe) return rep('Cette commande marche seulement dans un groupe.');
+  if (cmd.admin && !isAdmin) return rep('❌ Admin seulement');
+  await cmd.run({ msg, chat, auteur, numero, prenom, args, isAdmin, rep });
+}
+
+client.initialize().catch((e) => console.log('Échec du démarrage :', e.message));
