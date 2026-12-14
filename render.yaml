@@ -1,10 +1,26 @@
 services:
-    - type: web
+  - type: web
     name: atd-bot
     env: node
     plan: free
-    buildCommand: npm install && npx puppeteer browsers install chrome
+    buildCommand: npm install
     startCommand: node bot.js
     envVars:
-            - key: PUPPETEER_EXECUTABLE_PATH
-        value: /opt/render/.cache/puppeteer/chrome/linux-131.0.6778.204/chrome-linux/chrome
+      - key: NODE_VERSION
+        value: 20.18.0
+      - key: QR_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: ADMINS
+        sync: false
+      - key: ADMIN_LIDS
+        sync: false
+      - key: PAIRING_NUMBER
+        sync: false
+      - key: DATA_DIR
+        value: /opt/render/project/src/data
+    disk:
+      name: atd-data
+      mountPath: /opt/render/project/src/data
+      sizeGB: 1
