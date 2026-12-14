@@ -8,7 +8,12 @@ const https = require('https');
 const http = require('http');
 const { Client, LocalAuth } = require('whatsapp-web.js');
 const QRCode = require('qrcode');
-
+// KEEP ALIVE pour Render - empêche de dormir
+const PORT = process.env.PORT || 3000;
+http.createServer((req, res) => {
+  res.writeHead(200, { 'Content-Type': 'text/plain' });
+  res.end('ATD-BOT est en ligne ✅');
+}).listen(PORT, () => console.log('Serveur web en ligne sur ' + PORT));
 try {
   for (const l of fs.readFileSync(path.join(__dirname, '.env'), 'utf8').split(/\r?\n/)) {
     const m = l.match(/^\s*([A-Z_]+)\s*=\s*(.*?)\s*$/);
