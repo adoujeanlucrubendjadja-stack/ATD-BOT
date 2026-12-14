@@ -1,5 +1,5 @@
 // =====================================================================
-//  REATD-BOT v11 — LICENCE 1 REATD-U CI — VERSION BAILEYS
+//  REATD-BOT v11 — LICENCE 1 REATD-U CI — VERSION BAILEYS (QR)
 // =====================================================================
 const fs = require('fs');
 const path = require('path');
@@ -19,7 +19,6 @@ try {
 const DATA_DIR = process.env.DATA_DIR || __dirname;
 try { fs.mkdirSync(DATA_DIR, { recursive: true }); } catch (e) {}
 
-// [FIX] Suppression automatique de la session si RESET_SESSION=1
 const SESSION_DIR = path.join(DATA_DIR, 'session');
 if (process.env.RESET_SESSION === '1' || process.env.RESET_SESSION === 'true') {
   try {
@@ -31,45 +30,35 @@ if (process.env.RESET_SESSION === '1' || process.env.RESET_SESSION === 'true') {
 // ---------- SERVEUR QR / CODE ----------
 const QR_KEY = process.env.QR_KEY || '';
 let dernierQR = '';
-let pairingCode = '';
-let codeExpireA = 0;
 let statusBot = 'En attente...';
 
 const serveur = http.createServer(async (req, res) => {
-  // [FIX] Code de couplage avec compte à rebours
-  if (pairingCode) {
-    const secondesRestantes = Math.max(0, Math.floor((codeExpireA - Date.now()) / 1000));
-    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-    return res.end(`<!DOCTYPE html><html><head><meta charset="utf-8"><meta http-equiv="refresh" content="5"></head><body style="text-align:center;font-family:sans-serif;padding:20px">
-      <h1>CODE DE COUPLAGE</h1>
-      <h1 style="font-size:60px;letter-spacing:8px;color:#25D366;">${pairingCode}</h1>
-      <p style="font-size:18px;color:#e67e22;">⏳ Expire dans <b>${secondesRestantes}s</b></p>
-      <p>WhatsApp → Appareils liés → Lier avec un numéro de téléphone</p>
-      <p style="font-size:12px;color:#888;">La page se rafraîchit automatiquement. Si le code expire, un nouveau sera généré automatiquement.</p>
-    </body></html>`);
-  }
-  if (!dernierQR) {
-    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-    return res.end(`<!DOCTYPE html><html><head><meta charset="utf-8"><meta http-equiv="refresh" content="5"></head><body style="text-align:center;font-family:sans-serif;padding:20px">
-      <h1>Bot en ligne ✅ ou en attente...</h1>
-      <p>Status: ${statusBot}</p>
-      <p>Rafraîchis la page.</p>
-    </body></html>`);
-  }
   try {
     const cle = new URL(req.url, 'http://localhost').searchParams.get('cle') || '';
     if (QR_KEY && cle !== QR_KEY) {
       res.writeHead(403, { 'Content-Type': 'text/html; charset=utf-8' });
       return res.end('<h1>Accès refusé</h1>');
     }
+    if (!dernierQR) {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      return res.end(`<!DOCTYPE html><html><head><meta charset="utf-8"><meta http-equiv="refresh" content="8"></head><body style="text-align:center;font-family:sans-serif;padding:20px">
+        <h1>Bot en ligne ✅ ou en attente...</h1>
+        <p>Status: ${statusBot}</p>
+        <p>La page se rafraîchit automatiquement.</p>
+      </body></html>`);
+    }
     const img = await QRCode.toDataURL(dernierQR, { width: 400, margin: 2 });
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-    res.end(`<!DOCTYPE html><html><head><meta charset="utf-8"><meta http-equiv="refresh" content="10"></head><body style="text-align:center;font-family:sans-serif;padding:20px">
+    res.end(`<!DOCTYPE html><html><head><meta charset="utf-8"><meta http-equiv="refresh" content="8"></head><body style="text-align:center;font-family:sans-serif;padding:20px">
       <h1>Scanne ce QR avec WhatsApp</h1>
       <img src="${img}" style="width:350px;height:350px">
       <p>WhatsApp → Appareils connectés → Connecter un appareil</p>
+      <p style="font-size:12px;color:#888;">Le QR se renouvelle automatiquement.</p>
     </body></html>`);
-  } catch (e) { res.end('Erreur QR'); }
+  } catch (e) {
+    res.writeHead(200, { 'Content-Type': 'text/plain' });
+    res.end('Erreur QR');
+  }
 });
 serveur.listen(process.env.PORT || 3000, () => console.log('Serveur QR sur port', process.env.PORT || 3000));
 
@@ -146,26 +135,6 @@ let sock;
 let botPret = false;
 let client;
 let botJid = '';
-let generationCodeEnCours = false;
-
-async function demanderNouveauCode() {
-  if (generationCodeEnCours) return;
-  if (!process.env.PAIRING_NUMBER) return;
-  if (!sock || !sock.authState) return;
-  if (sock.authState.creds.registered) return;
-  generationCodeEnCours = true;
-  try {
-    pairingCode = await sock.requestPairingCode(process.env.PAIRING_NUMBER);
-    codeExpireA = Date.now() + 55000;
-    console.log('🔑 CODE DE COUPLAGE:', pairingCode);
-    statusBot = 'Code généré - expire dans 55s';
-  } catch (e) {
-    console.log('Erreur génération code:', e.message);
-    pairingCode = '';
-  } finally {
-    generationCodeEnCours = false;
-  }
-}
 
 async function startBot() {
   const { state, saveCreds } = await useMultiFileAuthState(SESSION_DIR);
@@ -208,43 +177,27 @@ async function startBot() {
     } catch (e) { console.log('Bienvenue impossible :', e.message); }
   });
 
-  // [FIX] Génération automatique + régénération du code de couplage
-  if (!sock.authState.creds.registered && process.env.PAIRING_NUMBER) {
-    setTimeout(async () => {
-      await demanderNouveauCode();
-      // Régénère automatiquement le code toutes les 45 secondes si non connecté
-      const intervalCode = setInterval(async () => {
-        if (sock && sock.authState && sock.authState.creds.registered) {
-          clearInterval(intervalCode);
-          pairingCode = '';
-          return;
-        }
-        if (!botPret) {
-          await demanderNouveauCode();
-        } else {
-          clearInterval(intervalCode);
-        }
-      }, 45000);
-    }, 3000);
-  }
-
   sock.ev.on('connection.update', async (update) => {
     const { connection, lastDisconnect, qr } = update;
     if (qr) { dernierQR = qr; console.log('📱 Nouveau QR généré.'); }
     if (connection === 'open') {
-      botPret = true; dernierQR = ''; pairingCode = ''; statusBot = 'Connecté ✅';
+      botPret = true; dernierQR = ''; statusBot = 'Connecté ✅';
       if (sock.user) { botJid = sock.user.id; client.info.wid._serialized = botJid; }
       console.log('✅ Bot REATD-U CI en ligne !', botJid);
       verifierHeureGroupe();
     }
     if (connection === 'close') {
       botPret = false; statusBot = 'Déconnecté';
-      const shouldReconnect = lastDisconnect?.error?.output?.statusCode !== DisconnectReason.loggedOut;
-      if (shouldReconnect) {
-        console.log('🔄 Reconnexion...');
-        setTimeout(() => startBot(), 3000);
+      const code = lastDisconnect?.error?.output?.statusCode;
+      console.log('❌ Connexion fermée, code:', code);
+      if (code !== DisconnectReason.loggedOut) {
+        console.log('🔄 Reconnexion dans 5s...');
+        setTimeout(() => { startBot().catch((e) => console.log('Erreur reconnexion:', e.message)); }, 5000);
       } else {
-        console.log('❌ Déconnecté (loggedOut). Supprime le dossier session et redéploie.');
+        console.log('⛔ loggedOut. Supprime la session (RESET_SESSION=1) et redéploie.');
+        try { fs.rmSync(SESSION_DIR, { recursive: true, force: true }); } catch (e) {}
+        statusBot = 'Session expirée. Redéploie avec RESET_SESSION=1.';
+        setTimeout(() => { startBot().catch((e) => console.log('Erreur reconnexion:', e.message)); }, 5000);
       }
     }
   });
@@ -259,7 +212,8 @@ async function startBot() {
 process.on('unhandledRejection', (e) => console.log('Rejet non géré :', e && e.message ? e.message : e));
 process.on('uncaughtException', (e) => {
   console.log('Exception fatale :', e && e.stack ? e.stack : e);
-  process.exit(1);
+  // Au lieu de quitter brutalement, on tente de survivre sur Render
+  // (Render relancera le service si le process meurt)
 });
 
 // ---------- ADAPTATEUR ----------
@@ -378,4 +332,14 @@ async function demanderIA(messages, { temperature = 0.7, secours = true } = {}) 
 }
 async function parlerIA(userId, prenom, message) {
   if (!memoireLongue.has(userId)) memoireLongue.set(userId, { infos: [] }); const profil = memoireLongue.get(userId);
-  const t = norm(message); if (/(je m'?appelle|moi c'?est)/.test(t)) { profil.infos.push(message.slice(0, 200)); if (profil.infos.length > 5) profil
+  const t = norm(message); if (/(je m'?appelle|moi c'?est)/.test(t)) { profil.infos.push(message.slice(0, 200)); if (profil.infos.length > 5) profil.infos.shift(); }
+  plafonner(memoireLongue, 500); const hist = memoire.get(userId) || []; hist.push({ role: 'user', content: `${prenom} : ${message}` }); while (hist.length > 12) hist.shift(); memoire.set(userId, hist); plafonner(memoire, 500);
+  const messages = [{ role: 'system', content: `${SYSTEME}\nPERSONNE: ${prenom}. Infos: ${profil.infos.join(' | ') || 'rien'}` }, ...hist];
+  const brut = await demanderIA(messages); if (!brut) return repondreSecours(message, prenom); const reponse = brut.slice(0, 1000); hist.push({ role: 'assistant', content: reponse }); return reponse;
+}
+const quizActifs = new Map(); const stickersEnvoyes = new Map(); const floodMap = new Map(); const tampons = new Map(); const dernierOrdre = new Map(); const enAttente = new Map();
+async function moderer(msg, chat, auteur, body) {
+  const supprimer = async () => { try { await msg.delete(); } catch (e) {} };
+  const num = numDe(auteur);
+  if (msg.type === 'sticker') { if (!data.antispam) return false; const cle = chat.id._serialized + '|' + auteur; const now = Date.now(); const liste = (stickersEnvoyes.get(cle) || []).filter((x) => now - x < 60000); liste.push(now); stickersEnvoyes.set(cle, liste); if (liste.length > 3) { await supprimer(); await chat.sendMessage(`🚫 @${num} Plus de 3 stickers en 1 min !`, { mentions: [auteur] }); await ajouterAvertissement(auteur, chat, 'Spam stickers'); stickersEnvoyes.delete(cle); return true; } return false; }
+  if (data.antiflood) { const cleF = chat.id._serialized + '|' + auteur
