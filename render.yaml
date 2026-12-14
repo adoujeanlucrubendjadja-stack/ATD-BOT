@@ -5,18 +5,4 @@ services:
     plan: free
     buildCommand: apt-get update && apt-get install -y git && npm install
     startCommand: node bot.js
-    envVars:
-      - key: NODE_VERSION
-        value: 20.18.0
-      - key: QR_KEY
-        sync: false
-      - key: GROQ_API_KEY
-        sync: false
-      - key: ADMINS
-        sync: false
-      - key: ADMIN_LIDS
-        sync: false
-      - key: PAIRING_NUMBER
-        sync: false
-      - key: DATA_DIR
-        value: /opt/render/project/src/data
+    # ... autres variables d'environnement
