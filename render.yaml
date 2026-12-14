@@ -1,0 +1,10 @@
+services:
+    - type: web
+    name: atd-bot
+    env: node
+    plan: free
+    buildCommand: npm install && npx puppeteer browsers install chrome
+    startCommand: node bot.js
+    envVars:
+            - key: PUPPETEER_EXECUTABLE_PATH
+        value: /opt/render/.cache/puppeteer/chrome/linux-131.0.6778.204/chrome-linux/chrome
