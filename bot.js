@@ -1,5 +1,5 @@
 // =====================================================================
-//  REATD-BOT v11 — LICENCE 1 REATD-U CI — VERSION BAILEYS (QR + CHATBOT)
+//  REATD-BOT v13 — LICENCE 1 REATD-U CI — BAILEYS (QR + CHATBOT + LID + MISTRAL)
 // =====================================================================
 const fs = require('fs');
 const path = require('path');
@@ -73,11 +73,23 @@ function memeId(a, b) {
   if (na.length >= 8 && nb.length >= 8 && (na.endsWith(nb.slice(-8)) || nb.endsWith(na.slice(-8)))) return true;
   return false;
 }
+function jidDe(id) {
+  const s = String(id || '');
+  if (s.endsWith('@lid')) return s;
+  if (s.endsWith('@s.whatsapp.net') || s.endsWith('@c.us')) return numDe(s) + '@s.whatsapp.net';
+  return numDe(s) + '@s.whatsapp.net';
+}
+
 const SUPER_ADMINS = new Set((process.env.ADMINS || '').split(',').map(normNum).filter(Boolean));
 const ADMIN_LIDS = new Set((process.env.ADMIN_LIDS || '').split(',').map((s) => s.replace(/\D/g, '')).filter(Boolean));
 const GROQ_KEY = process.env.GROQ_API_KEY || process.env.AI_KEY || '';
 const GROQ_MODEL = process.env.GROQ_MODEL || 'llama-3.3-70b-versatile';
-const estSuper = (numero, auteur) => SUPER_ADMINS.has(numero) || ADMIN_LIDS.has(numero) || [...ADMIN_LIDS].some((x) => memeId(x, auteur));
+const MISTRAL_KEY = process.env.MISTRAL_API_KEY || '';
+const MISTRAL_MODEL = process.env.MISTRAL_MODEL || 'mistral-small-latest';
+const estSuper = (numero, auteur) =>
+  SUPER_ADMINS.has(numero) ||
+  [...ADMIN_LIDS].some((x) => memeId(x, numero) || memeId(x, auteur)) ||
+  [...SUPER_ADMINS].some((x) => memeId(x, numero));
 
 const FICHIER = path.join(DATA_DIR, 'data.json');
 const data = {
@@ -105,7 +117,7 @@ function sauver() {
   }
 }
 
-function requete(url, { method = 'GET', headers = {}, body = null, timeout = 10000, redirections = 3 } = {}) {
+function requete(url, { method = 'GET', headers = {}, body = null, timeout = 25000, redirections = 3 } = {}) {
   return new Promise((resolve, reject) => {
     const u = new URL(url);
     const req = https.request(u, { method, headers: { 'User-Agent': UA, ...headers } }, (res) => {
@@ -137,11 +149,30 @@ let botPret = false;
 let client;
 let botJid = '';
 
-function nomMembre(id, pushName) {
+function nomMembre(id, pushName, chat) {
   const num = numDe(id);
   if (pushName) { data.noms[num] = pushName; return pushName; }
   if (data.noms[num]) return data.noms[num];
+  if (chat) {
+    const p = (chat.participants || []).find(x => memeId(x.id._serialized, id));
+    if (p && p.name) return p.name;
+  }
   return num || 'Membre';
+}
+
+const cacheMeta = new Map();
+async function getGroupMetadata(jid) {
+  const now = Date.now();
+  const c = cacheMeta.get(jid);
+  if (c && now - c.t < 60000) return c.meta;
+  try {
+    const meta = await sock.groupMetadata(jid);
+    cacheMeta.set(jid, { t: now, meta });
+    if (cacheMeta.size > 100) cacheMeta.clear();
+    return meta;
+  } catch (e) {
+    return c ? c.meta : { participants: [], subject: jid };
+  }
 }
 
 async function startBot() {
@@ -166,14 +197,18 @@ async function startBot() {
       if (u.action !== 'add') return;
       const chat = adaptChat(u.id, await getGroupMetadata(u.id));
       for (const pid of u.participants) {
-        const id = pid.split('@')[0] + '@c.us';
+        const id = pid.includes('@') ? pid : pid + '@s.whatsapp.net';
         const bannis = data.bannis[chat.id._serialized] || [];
         if (bannis.some((x) => memeId(x, numDe(id)))) {
-          try { await chat.removeParticipants([id]); await chat.sendMessage(`🚫 ${nomMembre(id)} est banni : expulsé.`, { mentions: [id] }); } catch (e) {}
+          try {
+            await chat.removeParticipants([id]);
+            await chat.sendMessage(`🚫 ${nomMembre(id, null, chat)} est banni : expulsé.`, { mentions: [id] });
+          } catch (e) {}
           continue;
         }
         if (!data.welcome) continue;
-        await chat.sendMessage(messageBienvenue(id, nomMembre(id)), { mentions: [id] });
+        const nom = nomMembre(id, null, chat);
+        await chat.sendMessage(messageBienvenue(id, nom), { mentions: [id] });
       }
     } catch (e) { console.log('Bienvenue impossible :', e.message); }
   });
@@ -215,49 +250,58 @@ process.on('unhandledRejection', (e) => console.log('Rejet non géré :', e && e
 process.on('uncaughtException', (e) => { console.log('Exception fatale :', e && e.stack ? e.stack : e); });
 
 // ---------- ADAPTATEUR ----------
-async function getGroupMetadata(jid) {
-  try { return await sock.groupMetadata(jid); } catch (e) { return { participants: [], subject: jid }; }
-}
 function adaptChat(jid, meta) {
-  const participants = (meta?.participants || []).map(p => ({
-    id: { _serialized: p.id.split('@')[0] + '@c.us' }, isAdmin: p.admin === 'admin' || p.admin === 'superadmin'
-  }));
+  const participants = (meta?.participants || []).map(p => {
+    const rawId = p.id || '';
+    return {
+      id: { _serialized: rawId.includes('@') ? rawId : rawId + '@s.whatsapp.net' },
+      lid: p.lid || (rawId.endsWith('@lid') ? rawId : null),
+      phone: p.phoneNumber || null,
+      name: p.name || p.notify || null,
+      isAdmin: p.admin === 'admin' || p.admin === 'superadmin'
+    };
+  });
   return {
     id: { _serialized: jid }, isGroup: jid.endsWith('@g.us'), name: meta?.subject || jid, participants,
     sendMessage: async (texte, opts) => {
       if (typeof texte !== 'string') return;
-      await sock.sendMessage(jid, { text: texte, mentions: opts?.mentions || [] });
+      await sock.sendMessage(jid, { text: texte, mentions: (opts?.mentions || []).map(jidDe) });
     },
-    removeParticipants: async (ids) => { await sock.groupParticipantsUpdate(jid, ids.map(id => String(id).split('@')[0] + '@s.whatsapp.net'), 'remove'); },
-    addParticipants: async (ids) => { await sock.groupParticipantsUpdate(jid, ids.map(id => String(id).split('@')[0] + '@s.whatsapp.net'), 'add'); },
-    promoteParticipants: async (ids) => { await sock.groupParticipantsUpdate(jid, ids.map(id => String(id).split('@')[0] + '@s.whatsapp.net'), 'promote'); },
-    demoteParticipants: async (ids) => { await sock.groupParticipantsUpdate(jid, ids.map(id => String(id).split('@')[0] + '@s.whatsapp.net'), 'demote'); },
+    removeParticipants: async (ids) => { await sock.groupParticipantsUpdate(jid, ids.map(jidDe), 'remove'); },
+    addParticipants: async (ids) => { await sock.groupParticipantsUpdate(jid, ids.map(jidDe), 'add'); },
+    promoteParticipants: async (ids) => { await sock.groupParticipantsUpdate(jid, ids.map(jidDe), 'promote'); },
+    demoteParticipants: async (ids) => { await sock.groupParticipantsUpdate(jid, ids.map(jidDe), 'demote'); },
     setMessagesAdminsOnly: async (v) => { await sock.groupSettingUpdate(jid, v ? 'announcement' : 'not_announcement'); },
     sendStateTyping: async () => { await sock.sendPresenceUpdate('composing', jid); }
   };
 }
+
 function adaptMsg(m) {
   const jid = m.key.remoteJid;
   const isGroup = jid.endsWith('@g.us');
   const body = m.message?.conversation || m.message?.extendedTextMessage?.text || m.message?.imageMessage?.caption || m.message?.videoMessage?.caption || '';
   const mentioned = m.message?.extendedTextMessage?.contextInfo?.mentionedJid || [];
   const pushName = m.pushName || '';
+  const auteurRaw = isGroup ? (m.key.participantPn || m.key.participant || '') : jid;
   if (pushName) {
-    const num = isGroup ? numDe(m.key.participant || '') : numDe(jid);
+    const num = numDe(auteurRaw);
     if (num) data.noms[num] = pushName;
   }
   return {
-    _raw: m, body, from: jid, author: isGroup ? (m.key.participant || '') : jid,
+    _raw: m, body, from: jid, author: auteurRaw,
     fromMe: !!m.key.fromMe, isStatus: jid === 'status@broadcast',
     type: m.message?.stickerMessage ? 'sticker' : 'chat',
     hasMedia: !!(m.message?.imageMessage || m.message?.videoMessage),
     hasQuotedMsg: !!m.message?.extendedTextMessage?.contextInfo?.quotedMessage,
-    mentionedIds: mentioned.map(id => id.split('@')[0] + '@c.us'),
+    mentionedIds: mentioned.slice(),
     id: m.key,
     delete: async () => { try { await sock.sendMessage(jid, { delete: m.key }); } catch (e) {} },
-    reply: async (texte, _a, opts) => { await sock.sendMessage(jid, { text: String(texte), mentions: opts?.mentions || [], quoted: m }); },
+    reply: async (texte, _a, opts) => { await sock.sendMessage(jid, { text: String(texte), mentions: (opts?.mentions || []).map(jidDe), quoted: m }); },
     getChat: async () => { const meta = isGroup ? await getGroupMetadata(jid) : null; return adaptChat(jid, meta); },
-    getContact: async () => { const num = isGroup ? (m.key.participant || '').split('@')[0] : jid.split('@')[0]; return { pushname: pushName || data.noms[num] || 'mon frère', name: pushName || data.noms[num] || '', number: num }; },
+    getContact: async () => {
+      const num = numDe(auteurRaw);
+      return { pushname: pushName || data.noms[num] || 'mon frère', name: pushName || data.noms[num] || '', number: num };
+    },
     getQuotedMessage: async () => ({ hasMedia: false, downloadMedia: async () => null }),
     downloadMedia: async () => null,
   };
@@ -273,12 +317,28 @@ async function getAllGroupChats() {
 function estAdmin(chat, numero, id) {
   if (estSuper(numero, id)) return true;
   if ((data.adminsLids || []).some((x) => memeId(x, numero) || memeId(x, id))) return true;
+  const idNorm = String(id || '');
   return (chat.participants || []).some((p) => {
     if (!p.isAdmin) return false;
-    const pid = p.id._serialized || p.id;
-    return memeId(numDe(pid), numero) || memeId(pid, id) || numDe(pid) === numDe(id);
+    const pid = p.id._serialized || '';
+    const pLid = p.lid || '';
+    const pPhone = p.phone || '';
+    return memeId(numDe(pid), numero)
+        || memeId(pid, idNorm)
+        || (pLid && (memeId(pLid, idNorm) || memeId(numDe(pLid), numero)))
+        || (pPhone && (memeId(pPhone, numero) || memeId(pPhone, idNorm)));
   });
 }
+
+function resoudreCible(chat, cible) {
+  const numCible = numDe(cible);
+  const p = (chat.participants || []).find(x => {
+    const pid = x.id._serialized || '';
+    return memeId(numDe(pid), numCible) || memeId(pid, cible) || (x.lid && memeId(x.lid, cible));
+  });
+  return p ? p.id._serialized : cible;
+}
+
 const INSULTES = ['idiot', 'con', 'imbecile', 'bete', 'fdp', 'pute', 'merde', 'connard', 'batard'];
 function contientMot(t, liste) { return liste.some((m) => new RegExp(`(^|[^a-z0-9])${echap(norm(m))}s?([^a-z0-9]|$)`).test(t)); }
 function logAction(type, chat, par, cible, raison) {
@@ -286,21 +346,25 @@ function logAction(type, chat, par, cible, raison) {
   while (data.logs.length > 300) data.logs.shift(); sauver();
 }
 function cleWarn(chatId, userId) { return chatId + '|' + numDe(userId); }
+
 async function ajouterAvertissement(userId, chat, raison, par = 'auto') {
   logAction('avertissement', chat, par, userId, raison);
   const cle = cleWarn(chat.id._serialized, userId);
   const nb = (data.avertissements[cle] || 0) + 1;
-  const nom = nomMembre(userId);
+  const nom = nomMembre(userId, null, chat);
   if (nb >= 3) {
-    await chat.sendMessage(`🚨 ${nom} a eu 3/3 avertissements (${raison}). Expulsion.`, { mentions: [userId] });
-    try { await chat.removeParticipants([userId]); } catch (e) { console.log('Expulsion impossible (bot pas admin ?)'); }
+    const cible = resoudreCible(chat, userId);
+    await chat.sendMessage(`🚨 ${nom} a eu 3/3 avertissements (${raison}). Expulsion.`, { mentions: [cible] });
+    try { await chat.removeParticipants([cible]); } catch (e) { console.log('Expulsion impossible (bot pas admin ?)', e.message); }
     delete data.avertissements[cle]; logAction('expulsion (3 avertissements)', chat, 'auto', userId, raison);
   } else {
     data.avertissements[cle] = nb;
-    await chat.sendMessage(`⚠️ Avertissement ${nb}/3 pour ${nom} : ${raison}`, { mentions: [userId] });
+    const cible = resoudreCible(chat, userId);
+    await chat.sendMessage(`⚠️ Avertissement ${nb}/3 pour ${nom} : ${raison}`, { mentions: [cible] });
   }
   sauver();
 }
+
 function heureAbidjan() { const h = new Intl.DateTimeFormat('fr-FR', { hour: 'numeric', hourCycle: 'h23', timeZone: 'Africa/Abidjan' }).format(new Date()); return parseInt(h, 10) % 24; }
 async function verifierHeureGroupe() {
   let chats; try { chats = await getAllGroupChats(); } catch (e) { return; }
@@ -313,9 +377,17 @@ async function verifierHeureGroupe() {
     } catch (e) { console.log('Fermeture/ouverture impossible pour', chat.name); }
   }
 }
-setInterval(verifierHeureGroupe, 60 * 1000);
+function planifierVerification() {
+  const now = new Date();
+  const ms = (60 - now.getSeconds()) * 1000 - now.getMilliseconds();
+  setTimeout(() => {
+    verifierHeureGroupe().catch(() => {});
+    planifierVerification();
+  }, Math.max(ms, 1000));
+}
+planifierVerification();
 
-const messageBienvenue = (id, nom) => [`Bonjour ${nom || numDe(id)} 👋`,`Bienvenue dans le Groupe WhatsApp des Étudiants en _Licence 1 membres du REATD-UVCI_ 🤗`,'','Fais comme chez toi, sens-toi libre de prendre part aux échanges.','','Petit rappel : n\'oublie pas de respecter le règlement du groupe pour garder une bonne ambiance 😁','','Et surtout, prends le temps de lire les messages épinglés 📌, ils contiennent toutes les infos importantes du moment ','','On est ravis de t\'avoir parmi nous ! N\'hésite pas à te présenter : Nom, Prénom avec une p\'tite photo en vue unique 🙂','','Bienvenue dans la famille REATD ! 🚀✨',].join('\n');
+const messageBienvenue = (id, nom) => [`Bonjour @${nom || numDe(id)} 👋`,`Bienvenue dans le Groupe WhatsApp des Étudiants en _Licence 1 membres du REATD-UVCI_ 🤗`,'','Fais comme chez toi, sens-toi libre de prendre part aux échanges.','','Petit rappel : n\'oublie pas de respecter le règlement du groupe pour garder une bonne ambiance 😁','','Et surtout, prends le temps de lire les messages épinglés 📌, ils contiennent toutes les infos importantes du moment ','','On est ravis de t\'avoir parmi nous ! N\'hésite pas à te présenter : Nom, Prénom avec une p\'tite photo en vue unique 🙂','','Bienvenue dans la famille REATD ! 🚀✨',].join('\n');
 
 const BLAGUES = ['Pourquoi les plongeurs plongent en arrière ? Sinon ils tombent dans le bateau 😂','Que dit un bit à un autre bit ? On se retrouve dans le bus !','Quel est le comble pour un électricien ? De ne pas être au courant !','Pourquoi les poissons n\'aiment pas le foot ? Ils ont peur des filets !',"Toto : Maman, à l'école on m'appelle dictionnaire ! Pourquoi ? Parce que je connais tous les mots... sauf les réponses 😅",'Pourquoi les développeurs confondent Halloween et Noël ? Parce que Oct 31 = Dec 25 😂',"Un SQL entre dans un bar, s'approche de deux tables et demande : je peux vous joindre ? 😄","Pourquoi l'ordinateur est allé chez le médecin ? Il avait un virus 🦠",'Quel est le comble pour un jardinier ? De raconter des salades !','Pourquoi les maths sont tristes ? Parce qu\'elles ont trop de problèmes 😅'];
 const DEFIS = ['Envoie un vocal où tu chantes 🎤','Change ta photo de profil pendant 1h 😂','Fais un compliment à la personne avant toi ❤️','Écris ton prénom à l\'envers 3 fois','Envoie ta chanson préférée du moment 🎶','Raconte ton souvenir de classe le plus drôle 😂','Parle en nouchi pendant 10 minutes 🇨🇮','Dis 3 qualités de la personne qui a écrit juste avant toi'];
@@ -327,17 +399,70 @@ function menuAdmin() { return `📋 *REATD-BOT - MENU ADMIN*\n\n💬 *PARLER AVE
 function menuText(isAdmin) { if (isAdmin) return menuAdmin() + `\n\n👑 Pour toi (admin) : aucune limite.`; return `📋 *REATD-BOT - MENU*\n\n🎭 *FUN*\n!blagues | !quiz | !dice | !dare | !compatibilite @a @b\n\nℹ️ *INFOS*\n!reglement | !avertissements\n\n💬 *DISCUTER AVEC MOI*\n!ta question (ex: !salut ça va ?)`; }
 
 const memoire = new Map(); const memoireLongue = new Map(); const dernierAppelIA = new Map();
+const verrouIA = new Set();
+const DUREE_MEMOIRE_MS = 10 * 60 * 1000;
 const FUN_COOLDOWN = (parseInt(process.env.FUN_COOLDOWN_SEC, 10) || 300) * 1000; const dernierFun = new Map();
 const plafonner = (map, max) => { while (map.size > max) map.delete(map.keys().next().value); };
 const SYSTEME = `Tu es REATD-BOT, bot du groupe LICENCE 1 REATD-U CI en Côte d'Ivoire. Tu es un jeune ivoirien de 20 ans, sympa, drôle, intelligent. Tu parles français + nouchi naturellement (dja, c'est comment, faut pas, tchai, enjailler, go) mais tu restes poli, jamais d'insultes. REGLES: fermé 22h-6h, pas de paris, pas de TikTok, pas de liens, pas d'insultes, max 3 stickers en 1 min, 3 avertissements = expulsion. STYLE: Réponds court (2-4 phrases) sauf si un cours est demandé.`;
 const aMot = (t, mots) => mots.some((m) => new RegExp(`(^|[^a-z0-9])${echap(m)}([^a-z0-9]|$)`).test(t));
 function repondreSecours(message, prenom) { const t = norm(message); if (aMot(t, ['bonjour', 'salut', 'yo', 'cc', 'coucou', 'bonsoir'])) return `Salut ${prenom} ! 👋 C'est comment ?`; if (aMot(t, ['ca va'])) return `Je vais bien oh ${prenom}, merci ! Et toi ?`; if (aMot(t, ['qui es tu', 'ton nom'])) return "Moi c'est REATD-BOT 🤖, tape !menu."; if (aMot(t, ['merci'])) return `De rien ${prenom} 😊`; if (aMot(t, ['cours', 'examen', 'reviser'])) return `Dis-moi c'est quel cours qui te fatigue ${prenom} ?`; if (aMot(t, ['blague'])) return '🤣 ' + hasard(BLAGUES); if (aMot(t, ['reglement', 'regle', 'regles'])) return REGLEMENT; return `Désolé ${prenom}, mon cerveau est en panne 😅 Tape !menu.`; }
+
 async function demanderIA(messages, { temperature = 0.7, secours = true } = {}) {
-  if (GROQ_KEY) { const corps = JSON.stringify({ model: GROQ_MODEL, messages, temperature, max_tokens: 700 }); for (let essai = 1; essai <= 2; essai++) { try { const r = await requete('https://api.groq.com/openai/v1/chat/completions', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + GROQ_KEY, 'Content-Length': Buffer.byteLength(corps) }, body: corps, timeout: 15000 }); if (r.status === 200) { const j = JSON.parse(r.body); const txt = j?.choices?.[0]?.message?.content; if (txt?.trim().length > 1) return txt.trim(); } } catch (e) { console.log('Groq erreur :', e.message); } if (essai === 1) await new Promise((r) => setTimeout(r, 1500)); } }
+  // 1. Groq
+  if (GROQ_KEY) {
+    const corps = JSON.stringify({ model: GROQ_MODEL, messages, temperature, max_tokens: 500 });
+    for (let essai = 1; essai <= 2; essai++) {
+      try {
+        const r = await requete('https://api.groq.com/openai/v1/chat/completions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + GROQ_KEY, 'Content-Length': Buffer.byteLength(corps) },
+          body: corps, timeout: 25000
+        });
+        if (r.status === 200) {
+          const j = JSON.parse(r.body);
+          const txt = j?.choices?.[0]?.message?.content;
+          if (txt?.trim().length > 1) return txt.trim();
+        } else { console.log('Groq HTTP', r.status); }
+      } catch (e) { console.log('Groq erreur :', e.message); }
+      if (essai === 1) await new Promise((r) => setTimeout(r, 1500));
+    }
+  }
+
+  // 2. Mistral (fallback quota généreux)
+  if (MISTRAL_KEY) {
+    const corps = JSON.stringify({ model: MISTRAL_MODEL, messages, temperature, max_tokens: 500 });
+    try {
+      const r = await requete('https://api.mistral.ai/v1/chat/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + MISTRAL_KEY, 'Content-Length': Buffer.byteLength(corps) },
+        body: corps, timeout: 25000
+      });
+      if (r.status === 200) {
+        const j = JSON.parse(r.body);
+        const txt = j?.choices?.[0]?.message?.content;
+        if (txt?.trim().length > 1) return txt.trim();
+      } else { console.log('Mistral HTTP', r.status); }
+    } catch (e) { console.log('Mistral erreur :', e.message); }
+  }
+
+  // 3. Pollinations (dernier recours)
   if (!secours) return null;
-  try { const corps = JSON.stringify({ model: 'openai', messages }); const r = await requete('https://text.pollinations.ai/openai', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(corps) }, body: corps, timeout: 20000 }); if (r.status === 200) { const j = JSON.parse(r.body); const txt = j?.choices?.[0]?.message?.content; if (txt?.trim().length > 1) return txt.trim(); } } catch (e) { console.log('Pollinations erreur :', e.message); }
+  try {
+    const corps = JSON.stringify({ model: 'openai', messages });
+    const r = await requete('https://text.pollinations.ai/openai', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(corps) },
+      body: corps, timeout: 30000
+    });
+    if (r.status === 200) {
+      const j = JSON.parse(r.body);
+      const txt = j?.choices?.[0]?.message?.content;
+      if (txt?.trim().length > 1) return txt.trim();
+    } else { console.log('Pollinations HTTP', r.status); }
+  } catch (e) { console.log('Pollinations erreur :', e.message); }
   return null;
 }
+
 async function parlerIA(userId, prenom, message) {
   const num = numDe(userId);
   if (!memoireLongue.has(userId)) memoireLongue.set(userId, { infos: [], nom: prenom });
@@ -345,26 +470,71 @@ async function parlerIA(userId, prenom, message) {
   if (prenom && prenom !== 'mon frère') profil.nom = prenom;
   const t = norm(message);
   if (/(je m'?appelle|moi c'?est)/.test(t)) { profil.infos.push(message.slice(0, 200)); if (profil.infos.length > 5) profil.infos.shift(); }
-  plafonner(memoireLongue, 500); const hist = memoire.get(userId) || []; hist.push({ role: 'user', content: `${prenom} : ${message}` }); while (hist.length > 14) hist.shift(); memoire.set(userId, hist); plafonner(memoire, 500);
-  const messages = [{ role: 'system', content: `${SYSTEME}\nTu discutes naturellement avec ${prenom}. Infos: ${profil.infos.join(' | ') || 'aucune'}.` }, ...hist];
+  plafonner(memoireLongue, 500);
+
+  const maintenant = Date.now();
+  let entree = memoire.get(userId);
+  if (!entree || maintenant - (entree.derniere || 0) > DUREE_MEMOIRE_MS) {
+    entree = { hist: [], derniere: maintenant };
+    memoire.set(userId, entree);
+  }
+  entree.derniere = maintenant;
+
+  const hist = entree.hist;
+  hist.push({ role: 'user', content: `${prenom} : ${message}` });
+  while (hist.length > 8) hist.shift();
+  plafonner(memoire, 500);
+
+  const messages = [
+    {
+      role: 'system',
+      content: `${SYSTEME}
+Tu discutes naturellement avec ${prenom}. Infos mémorisées : ${profil.infos.join(' | ') || 'aucune'}.
+Ne reviens JAMAIS sur un sujet précédent si le message actuel n'a aucun rapport. Si le message est court (ex: "ok", "merci", "ça va"), réponds simplement sans ressortir le passé.`
+    },
+    ...hist
+  ];
+
   const brut = await demanderIA(messages, { temperature: 0.8 });
   if (!brut) return repondreSecours(message, prenom);
-  const reponse = brut.slice(0, 1000); hist.push({ role: 'assistant', content: reponse }); return reponse;
+  const reponse = brut.slice(0, 1000);
+  hist.push({ role: 'assistant', content: reponse });
+  return reponse;
 }
+
+async function repondreIA({ rep, chat, auteur, prenom }, question) {
+  if (verrouIA.has(auteur)) return rep('⏳ Patiente, je suis encore en train de répondre à ton message précédent...');
+  const maintenant = Date.now();
+  if (maintenant - (dernierAppelIA.get(auteur) || 0) < 3000) return rep('Doucement ' + prenom + ' ⏳ attends 3 secondes.');
+  verrouIA.add(auteur);
+  dernierAppelIA.set(auteur, maintenant);
+  try {
+    try { await chat.sendStateTyping(); } catch (e) {}
+    const reponse = await parlerIA(auteur, prenom, question);
+    rep(reponse);
+  } catch (e) {
+    console.log('Erreur IA :', e.message);
+    rep('😅 Petit souci technique, réessaie dans un instant.');
+  } finally {
+    verrouIA.delete(auteur);
+  }
+}
+
 const quizActifs = new Map(); const stickersEnvoyes = new Map(); const floodMap = new Map(); const tampons = new Map(); const dernierOrdre = new Map(); const enAttente = new Map();
 async function moderer(msg, chat, auteur, body) {
   const supprimer = async () => { try { await msg.delete(); } catch (e) {} };
   const num = numDe(auteur);
-  if (msg.type === 'sticker') { if (!data.antispam) return false; const cle = chat.id._serialized + '|' + auteur; const now = Date.now(); const liste = (stickersEnvoyes.get(cle) || []).filter((x) => now - x < 60000); liste.push(now); stickersEnvoyes.set(cle, liste); if (liste.length > 3) { await supprimer(); await chat.sendMessage(`🚫 ${nomMembre(auteur)} Plus de 3 stickers en 1 min !`, { mentions: [auteur] }); await ajouterAvertissement(auteur, chat, 'Spam stickers'); stickersEnvoyes.delete(cle); return true; } return false; }
-  if (data.antiflood) { const cleF = chat.id._serialized + '|' + auteur; const maintenant = Date.now(); const rafale = (floodMap.get(cleF) || []).filter((x) => maintenant - x < 10000); rafale.push(maintenant); floodMap.set(cleF, rafale); if (rafale.length > 6) { await supprimer(); if (rafale.length === 7) { await chat.sendMessage(`🌊 ${nomMembre(auteur)} Doucement !`, { mentions: [auteur] }); await ajouterAvertissement(auteur, chat, 'Flood'); } return true; } }
+  if (msg.type === 'sticker') { if (!data.antispam) return false; const cle = chat.id._serialized + '|' + auteur; const now = Date.now(); const liste = (stickersEnvoyes.get(cle) || []).filter((x) => now - x < 60000); liste.push(now); stickersEnvoyes.set(cle, liste); if (liste.length > 3) { await supprimer(); await chat.sendMessage(`🚫 ${nomMembre(auteur, null, chat)} Plus de 3 stickers en 1 min !`, { mentions: [auteur] }); await ajouterAvertissement(auteur, chat, 'Spam stickers'); stickersEnvoyes.delete(cle); return true; } return false; }
+  if (data.antiflood) { const cleF = chat.id._serialized + '|' + auteur; const maintenant = Date.now(); const rafale = (floodMap.get(cleF) || []).filter((x) => maintenant - x < 10000); rafale.push(maintenant); floodMap.set(cleF, rafale); if (rafale.length > 6) { await supprimer(); if (rafale.length === 7) { await chat.sendMessage(`🌊 ${nomMembre(auteur, null, chat)} Doucement !`, { mentions: [auteur] }); await ajouterAvertissement(auteur, chat, 'Flood'); } return true; } }
   const t = norm(body); if (!t) return false;
   if (data.antilink && /(https?:\/\/|tiktok\.com|vt\.tiktok)/.test(t)) { await supprimer(); await ajouterAvertissement(auteur, chat, 'Lien interdit'); return true; }
   if (contientMot(t, data.motsInterdits)) { await supprimer(); await ajouterAvertissement(auteur, chat, 'Hors-sujet'); return true; }
   if (contientMot(t, INSULTES)) { await supprimer(); await ajouterAvertissement(auteur, chat, 'Insulte'); return true; }
   return false;
 }
+
 const COMMANDES = new Map(); function def(noms, opts, run) { for (const n of [].concat(noms)) COMMANDES.set(n, { ...opts, run }); }
-const numeroVersId = (n) => normNum(n) + '@c.us';
+const numeroVersId = (n) => normNum(n) + '@s.whatsapp.net';
 def('menu', { pub: true }, async ({ rep, isAdmin }) => rep(menuText(isAdmin)));
 def('reglement', { pub: true }, async ({ rep }) => rep(REGLEMENT));
 def('ai', { pub: true }, async ({ rep, args, auteur, prenom, chat }) => { if (!args) return rep('Pose une question : !salut tu vas bien ?'); await repondreIA({ rep, chat, auteur, prenom }, args); });
@@ -374,31 +544,31 @@ def('dare', { pub: true, fun: true }, async ({ rep }) => rep('🎯 *DÉFI :*\n' 
 async function demarrerQuiz(rep, chat, q, secondes = 30) { const id = chat.id._serialized; const opts = [...q.opts].sort(() => Math.random() - 0.5); const lettre = 'ABCD'[opts.indexOf(q.a)]; let txt = `❓ *QUIZ*\n\n${q.q}\n\n`; opts.forEach((o, i) => (txt += `${'ABCD'[i]}. ${o}\n`)); txt += `\nRéponds avec *!rep A* — ${secondes}s ⏳`; const quiz = { lettre, reponse: q.a }; quizActifs.set(id, quiz); await rep(txt); setTimeout(() => { if (quizActifs.get(id) === quiz) { quizActifs.delete(id); chat.sendMessage(`⏰ Temps écoulé ! Réponse : *${lettre}. ${quiz.reponse}*`).catch(() => {}); } }, secondes * 1000); }
 def('quiz', { pub: true, fun: true }, async ({ rep, chat }) => { if (quizActifs.has(chat.id._serialized)) return rep('Un quiz est déjà en cours !'); await demarrerQuiz(rep, chat, hasard(QUIZ)); });
 def('rep', { pub: true }, async ({ rep, chat, args, prenom }) => { const quiz = quizActifs.get(chat.id._serialized); if (!quiz) return rep("Pas de quiz en cours. Tape !quiz."); const l = args.trim().toUpperCase().charAt(0); if (!l || !'ABCD'.includes(l)) return rep('Réponds avec !rep A, B, C ou D.'); if (l === quiz.lettre) { quizActifs.delete(chat.id._serialized); rep(`🎉 Bravo ${prenom} ! C'était *${quiz.lettre}. ${quiz.reponse}*`); } else rep(`❌ Raté ${prenom}, essaie encore !`); });
-def('compatibilite', { groupe: true, pub: true, fun: true }, async ({ msg, rep }) => { const m = msg.mentionedIds; if (m.length < 2) return rep('❌ Tague 2 VRAIES personnes en bleu.'); const s = Math.floor(Math.random() * 101); rep(`💘 *COMPATIBILITÉ*\n${nomMembre(m[0])} ❤️ ${nomMembre(m[1])}\n\n*${s}%* ${s > 80 ? "Faits l'un pour l'autre 😍" : s > 50 ? 'Il y a quelque chose 👀' : 'Juste amis 😅'}`, [m[0], m[1]]); });
+def('compatibilite', { groupe: true, pub: true, fun: true }, async ({ msg, chat, rep }) => { const m = msg.mentionedIds; if (m.length < 2) return rep('❌ Tague 2 VRAIES personnes en bleu.'); const s = Math.floor(Math.random() * 101); rep(`💘 *COMPATIBILITÉ*\n${nomMembre(m[0], null, chat)} ❤️ ${nomMembre(m[1], null, chat)}\n\n*${s}%* ${s > 80 ? "Faits l'un pour l'autre 😍" : s > 50 ? 'Il y a quelque chose 👀' : 'Juste amis 😅'}`, [m[0], m[1]]); });
 def('stik', {}, async ({ rep }) => rep('❌ Sticker non supporté en Baileys pour le moment, envoie une image avec !def ou !tr.'));
 def('def', {}, async ({ args, rep }) => { if (!args) return rep('Utilise : !def informatique'); try { const { status, data: d } = await getJSON(`https://fr.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(args)}`); if (status === 404 || !d?.extract) return rep(`Pas trouvé "${args}".`); rep(`📖 *${d.title}*\n\n${d.extract.slice(0, 800)}`); } catch (e) { rep('Réessaie plus tard.'); } });
 def('tr', {}, async ({ args, rep }) => { const p = args.split(/\s+/); if (p.length < 2) return rep('Utilise : !tr anglais Bonjour'); const l = norm(p[0]); const code = LANGUES[l] || (/^[a-z]{2}(-[a-z]{2})?$/.test(l) ? l : null); if (!code) return rep(`Langue inconnue. Essaie : ${Object.keys(LANGUES).join(', ')}`); try { const { data: d } = await getJSON(`https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${code}&dt=t&q=${encodeURIComponent(p.slice(1).join(' '))}`); if (!d?.[0]) throw new Error('vide'); rep(`🌐 (${code}) :\n${d[0].map((x) => x[0]).join('')}`); } catch (e) { rep('Traduction impossible.'); } });
 def('meteo', {}, async ({ args, rep }) => { if (!args) return rep('Utilise : !meteo Abidjan'); try { const { data: d } = await getJSON(`https://wttr.in/${encodeURIComponent(args)}?format=j1`); if (!d?.current_condition) return rep(`Ville "${args}" introuvable.`); const c = d.current_condition[0]; rep(`🌤️ *Météo ${args}*\n🌡️ ${c.temp_C}°C\n💧 Humidité ${c.humidity}%\n☁️ ${c.weatherDesc[0].value}`); } catch (e) { rep('Météo indisponible.'); } });
 def('avertissements', { groupe: true, pub: true }, async ({ chat, auteur, rep }) => rep(`Tu as ${data.avertissements[cleWarn(chat.id._serialized, auteur)] || 0}/3 avertissements.`));
-def('groupinfo', { groupe: true }, async ({ chat, rep }) => { const admins = chat.participants.filter((p) => p.isAdmin); rep(`📊 *INFOS*\nNom : ${chat.name}\nMembres : ${chat.participants.length}\nAdmins : ${admins.map((p) => nomMembre(p.id._serialized)).join(', ')}`, admins.map((p) => p.id._serialized)); });
-def('testadmin', { groupe: true, pub: true }, async ({ chat, numero, auteur, isAdmin, rep }) => { const p = chat.participants.find((x) => numDe(x.id._serialized) === numero || x.id._serialized === auteur); rep(`🔍 *TEST ADMIN*\nNuméro : ${numero}\nLID : ${numDe(auteur)}\n${p ? `Trouvé : ${p.id._serialized} | admin = ${p.isAdmin}` : 'PAS TROUVÉ'}\nSuper-admin = ${estSuper(numero, auteur)}\nRésultat : isAdmin = ${isAdmin}\nGroq = ${GROQ_KEY ? 'ON ✅' : 'OFF ❌'}`); });
+def('groupinfo', { groupe: true }, async ({ chat, rep }) => { const admins = chat.participants.filter((p) => p.isAdmin); rep(`📊 *INFOS*\nNom : ${chat.name}\nMembres : ${chat.participants.length}\nAdmins : ${admins.map((p) => nomMembre(p.id._serialized, null, chat)).join(', ')}`, admins.map((p) => p.id._serialized)); });
+def('testadmin', { groupe: true, pub: true }, async ({ chat, numero, auteur, isAdmin, rep }) => { const p = chat.participants.find((x) => numDe(x.id._serialized) === numero || x.id._serialized === auteur); rep(`🔍 *TEST ADMIN*\nNuméro : ${numero}\nLID : ${numDe(auteur)}\n${p ? `Trouvé : ${p.id._serialized} | admin = ${p.isAdmin}` : 'PAS TROUVÉ'}\nSuper-admin = ${estSuper(numero, auteur)}\nRésultat : isAdmin = ${isAdmin}\nGroq = ${GROQ_KEY ? 'ON ✅' : 'OFF ❌'}\nMistral = ${MISTRAL_KEY ? 'ON ✅' : 'OFF ❌'}`); });
 const ADM = { admin: true, groupe: true };
 def('tagall', ADM, async ({ chat, args }) => { const mentions = chat.participants.map((p) => p.id._serialized); await chat.sendMessage(`📢 *ANNONCE*\n${args || 'À tous :'}`, { mentions }); });
-def('kick', ADM, async ({ msg, chat, args, rep, numero }) => { const num = args ? normNum(args) : ''; const cible = msg.mentionedIds[0] || (num ? num + '@c.us' : null); if (!cible) return rep('Utilise : !kick @membre'); if (botJid && cible === botJid) return rep('Je ne peux pas m\'expulser 😅'); if (estAdmin(chat, numDe(cible), cible)) return rep('❌ On ne peut pas expulser un admin'); try { await chat.removeParticipants([cible]); logAction('kick', chat, numero, cible, ''); await chat.sendMessage(`👢 ${nomMembre(cible)} expulsé.`, { mentions: [cible] }); } catch (e) { rep('❌ Impossible (je dois être admin).'); } });
-def('add', ADM, async ({ chat, args, rep }) => { const num = normNum(args); if (!num) return rep('Utilise : !add 0702039307'); try { await chat.addParticipants([num + '@c.us']); rep('➕ Ajouté !'); } catch (e) { rep("❌ Impossible de l'ajouter."); } });
-for (const nom of ['promote', 'demote']) { def(nom, ADM, async ({ msg, chat, rep }) => { const cible = msg.mentionedIds[0]; if (!cible) return rep(`Utilise : !${nom} @membre`); try { if (nom === 'promote') await chat.promoteParticipants([cible]); else await chat.demoteParticipants([cible]); rep('✅ Fait !'); } catch (e) { rep('❌ Erreur, je dois être admin'); } }); }
-def('warn', ADM, async ({ msg, chat, rep, numero }) => { const cible = msg.mentionedIds[0]; if (!cible) return rep('Utilise : !warn @membre'); await ajouterAvertissement(cible, chat, 'Avertissement admin', numero); });
-def('resetwarn', ADM, async ({ msg, chat, rep }) => { const cible = msg.mentionedIds[0]; if (!cible) return rep('Utilise : !resetwarn @membre'); const chatId = chat.id._serialized; const numCible = numDe(cible); let supprime = false; for (const cle of Object.keys(data.avertissements)) { const [cid, uid] = cle.split('|'); if (cid === chatId && memeId(uid, numCible)) { delete data.avertissements[cle]; supprime = true; } } sauver(); if (!supprime) return rep(`${nomMembre(cible)} n'avait aucun avertissement.`, [cible]); rep(`✅ Warns de ${nomMembre(cible)} réinitialisés.`, [cible]); });
-def('warnlist', ADM, async ({ chat, rep }) => { let txt = '📋 *WARNLIST*\n\n'; const mentions = []; for (const [k, v] of Object.entries(data.avertissements)) { const [cid, uid] = k.split('|'); if (cid === chat.id._serialized) { txt += `${nomMembre(uid)} : ${v}/3\n`; mentions.push(uid + '@c.us'); } } if (!mentions.length) txt += 'Aucun avertissement.'; rep(txt, mentions); });
+def('kick', ADM, async ({ msg, chat, args, rep, numero }) => { const num = args ? normNum(args) : ''; let cible = msg.mentionedIds[0] || (num ? num + '@s.whatsapp.net' : null); if (!cible) return rep('Utilise : !kick @membre'); cible = resoudreCible(chat, cible); if (botJid && memeId(cible, botJid)) return rep("Je ne peux pas m'expulser 😅"); if (estAdmin(chat, numDe(cible), cible)) return rep('❌ On ne peut pas expulser un admin'); try { await chat.removeParticipants([cible]); logAction('kick', chat, numero, cible, ''); await chat.sendMessage(`👢 ${nomMembre(cible, null, chat)} expulsé.`, { mentions: [cible] }); } catch (e) { console.log('Erreur kick :', e.message); rep('❌ Impossible (je dois être admin).'); } });
+def('add', ADM, async ({ chat, args, rep }) => { const num = normNum(args); if (!num) return rep('Utilise : !add 0702039307'); try { await chat.addParticipants([num + '@s.whatsapp.net']); rep('➕ Ajouté !'); } catch (e) { rep("❌ Impossible de l'ajouter."); } });
+for (const nom of ['promote', 'demote']) { def(nom, ADM, async ({ msg, chat, rep }) => { let cible = msg.mentionedIds[0]; if (!cible) return rep(`Utilise : !${nom} @membre`); cible = resoudreCible(chat, cible); try { if (nom === 'promote') await chat.promoteParticipants([cible]); else await chat.demoteParticipants([cible]); rep('✅ Fait !'); } catch (e) { rep('❌ Erreur, je dois être admin'); } }); }
+def('warn', ADM, async ({ msg, chat, rep, numero }) => { let cible = msg.mentionedIds[0]; if (!cible) return rep('Utilise : !warn @membre'); cible = resoudreCible(chat, cible); await ajouterAvertissement(cible, chat, 'Avertissement admin', numero); });
+def('resetwarn', ADM, async ({ msg, chat, rep }) => { let cible = msg.mentionedIds[0]; if (!cible) return rep('Utilise : !resetwarn @membre'); cible = resoudreCible(chat, cible); const chatId = chat.id._serialized; const numCible = numDe(cible); let supprime = false; for (const cle of Object.keys(data.avertissements)) { const [cid, uid] = cle.split('|'); if (cid === chatId && memeId(uid, numCible)) { delete data.avertissements[cle]; supprime = true; } } sauver(); if (!supprime) return rep(`${nomMembre(cible, null, chat)} n'avait aucun avertissement.`, [cible]); rep(`✅ Warns de ${nomMembre(cible, null, chat)} réinitialisés.`, [cible]); });
+def('warnlist', ADM, async ({ chat, rep }) => { let txt = '📋 *WARNLIST*\n\n'; const mentions = []; for (const [k, v] of Object.entries(data.avertissements)) { const [cid, uid] = k.split('|'); if (cid === chat.id._serialized) { txt += `${nomMembre(uid, null, chat)} : ${v}/3\n`; mentions.push(uid + '@s.whatsapp.net'); } } if (!mentions.length) txt += 'Aucun avertissement.'; rep(txt, mentions); });
 def('addadmin', ADM, async ({ msg, rep, numero, auteur }) => { if (!estSuper(numero, auteur)) return rep('❌ Seuls les super-admins peuvent utiliser cette commande.'); const cible = msg.mentionedIds[0]; if (!cible) return rep('Utilise : !addadmin @personne'); const id = numDe(cible); if (!data.adminsLids) data.adminsLids = []; if (data.adminsLids.some((x) => memeId(x, id)) || [...ADMIN_LIDS].some((x) => memeId(x, id))) return rep(`${nomMembre(cible)} est déjà admin.`, [cible]); data.adminsLids.push(id); sauver(); rep(`✅ ${nomMembre(cible)} est maintenant admin du bot !`, [cible]); });
 def('deladmin', ADM, async ({ msg, rep, numero, auteur }) => { if (!estSuper(numero, auteur)) return rep('❌ Seuls les super-admins.'); const cible = msg.mentionedIds[0]; if (!cible) return rep('Utilise : !deladmin @personne'); const id = numDe(cible); const avant = (data.adminsLids || []).length; data.adminsLids = (data.adminsLids || []).filter((x) => !memeId(x, id)); if (data.adminsLids.length === avant) return rep(`${nomMembre(cible)} n'est pas admin.`, [cible]); sauver(); rep(`❌ ${nomMembre(cible)} n'est plus admin.`, [cible]); });
-def('adminlist', ADM, async ({ rep }) => { const tous = [...new Set([...(data.adminsLids || []), ...ADMIN_LIDS])]; if (!tous.length) return rep('Aucun admin ajouté. Seuls les ADMINS de Render sont actifs.'); let txt = `👑 *ADMINS DU BOT (${tous.length})*\n\n`; const mentions = []; for (const lid of tous) { txt += `• ${nomMembre(lid)}\n`; mentions.push(lid + '@c.us'); } rep(txt, mentions); });
+def('adminlist', ADM, async ({ rep }) => { const tous = [...new Set([...(data.adminsLids || []), ...ADMIN_LIDS])]; if (!tous.length) return rep('Aucun admin ajouté. Seuls les ADMINS de Render sont actifs.'); let txt = `👑 *ADMINS DU BOT (${tous.length})*\n\n`; const mentions = []; for (const lid of tous) { txt += `• ${nomMembre(lid)}\n`; mentions.push(lid + '@s.whatsapp.net'); } rep(txt, mentions); });
 function basculer(nom, cle, libelle) { def(nom, ADM, async ({ args, rep }) => { const a = args.toLowerCase().trim(); if (a !== 'on' && a !== 'off') return rep(`Utilise : !${nom} on ou off`); data[cle] = a === 'on'; sauver(); rep(`${libelle} ${data[cle] ? 'ON ✅' : 'OFF ❌'}`); }); }
 basculer('antilink', 'antilink', '🔗 Anti-lien'); basculer('antispam', 'antispam', '⚡ Anti-spam'); basculer('welcome', 'welcome', '👋 Bienvenue'); basculer('fun', 'fun', '🎭 Fun'); basculer('antiflood', 'antiflood', '🌊 Anti-flood');
 function parseDuree(args) { const t = norm(String(args || '').replace(/@\S+/g, '')); if (/(toujours|definitiv|indefini)/.test(t)) return 365 * 24 * 3600 * 1000; const m = t.match(/(\d+)\s*(min|m|h|j|d)\b/); if (!m) return 3600 * 1000; const ms = m[2] === 'h' ? 3600e3 : (m[2] === 'j' || m[2] === 'd') ? 86400e3 : 60e3; return Math.min(+m[1] * ms, 30 * 86400e3); }
 const fmtDate = (ms) => new Intl.DateTimeFormat('fr-FR', { weekday: 'short', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Abidjan' }).format(new Date(ms));
-async function fermerGroupe({ chat, args, rep, numero }) { const m = norm(args).match(/(\d+)\s*(min|m|h|j|d)\b/); try { await chat.setMessagesAdminsOnly(true); if (!m) return rep('🔒 Fermé (jusqu\'à !ouvrir)'); const ms = parseDuree(args); data.reouvertures[chat.id._serialized] = Date.now() + ms; sauver(); logAction('fermeture', chat, numero, '', `${Math.round(ms / 60000)} min`); const heure = new Intl.DateTimeFormat('fr-FR', { hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Abidjan' }).format(new Date(Date.now() + ms)); await chat.sendMessage(`🔒 *GROUPE FERMÉ* pour ${Math.round(ms / 60000)} min.\nRéouverture à ${heure}.`); } catch (e) { rep('❌ Je dois être admin.'); } }
-async function ouvrirGroupe({ chat, rep }) { try { await chat.setMessagesAdminsOnly(false); delete data.reouvertures[chat.id._serialized]; sauver(); rep('🔓 Ouvert'); } catch (e) { rep('❌ Je dois être admin.'); } }
+async function fermerGroupe({ chat, args, rep, numero }) { const m = norm(args).match(/(\d+)\s*(min|m|h|j|d)\b/); try { await chat.setMessagesAdminsOnly(true); data.fermes[chat.id._serialized] = true; if (!m) { sauver(); return rep('🔒 Fermé (jusqu\'à !ouvrir)'); } const ms = parseDuree(args); data.reouvertures[chat.id._serialized] = Date.now() + ms; sauver(); logAction('fermeture', chat, numero, '', `${Math.round(ms / 60000)} min`); const heure = new Intl.DateTimeFormat('fr-FR', { hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Abidjan' }).format(new Date(Date.now() + ms)); await chat.sendMessage(`🔒 *GROUPE FERMÉ* pour ${Math.round(ms / 60000)} min.\nRéouverture à ${heure}.`); } catch (e) { rep('❌ Je dois être admin.'); } }
+async function ouvrirGroupe({ chat, rep }) { try { await chat.setMessagesAdminsOnly(false); delete data.reouvertures[chat.id._serialized]; delete data.fermes[chat.id._serialized]; sauver(); rep('🔓 Ouvert'); } catch (e) { rep('❌ Je dois être admin.'); } }
 def('fermer', ADM, fermerGroupe); def('ouvrir', ADM, ouvrirGroupe);
 def('motlist', ADM, async ({ rep }) => rep(`🚫 *MOTS INTERDITS*\n\n${data.motsInterdits.map((m) => `• ${m}`).join('\n')}`));
 def('addmot', ADM, async ({ args, rep }) => { const mot = args.toLowerCase().trim(); if (!mot) return rep('Utilise : !addmot paris'); if (data.motsInterdits.includes(mot)) return rep('Déjà interdit.'); data.motsInterdits.push(mot); sauver(); rep(`✅ Mot ajouté : "${mot}"`); });
@@ -415,21 +585,21 @@ def('quizcours', ADM, async ({ chat, args, rep }) => { const mat = norm(args.tri
 function noterPourResume(chat, prenom, texte) { const id = chat.id._serialized; const l = tampons.get(id) || []; l.push({ prenom, texte: texte.slice(0, 500) }); while (l.length > 200) l.shift(); tampons.set(id, l); }
 def('resume', ADM, async ({ chat, args, rep }) => { const l = tampons.get(chat.id._serialized) || []; if (l.length < 5) return rep("Pas assez de messages en mémoire."); const n = Math.min(Math.max(parseInt(args, 10) || 80, 10), 200); const extrait = l.slice(-n).map((x) => `${x.prenom} : ${x.texte}`).join('\n').slice(-9000); const messages = [{ role: 'system', content: "Résume en français, 4 à 7 puces courtes. Ne mentionne que ce qui figure dans les messages. N'invente rien." }, { role: 'user', content: extrait }]; try { await chat.sendStateTyping(); } catch (e) {} const r = await demanderIA(messages, { temperature: 0.3, secours: false }); rep(r ? `📝 *Résumé*\n\n${r}` : "IA indisponible."); });
 function estMute(chatId, userId) { const num = numDe(userId); for (const k of Object.keys(data.mutes)) { const [cid, uid] = k.split('|'); if (cid === chatId && memeId(uid, num)) { if (data.mutes[k] <= Date.now()) { delete data.mutes[k]; sauver(); return false; } return true; } } return false; }
-async function muter({ msg, chat, args, rep, numero }) { const cible = msg.mentionedIds[0]; if (!cible) return rep('Utilise : !mute @membre 1h'); if (estAdmin(chat, numDe(cible), cible)) return rep('❌ On ne peut pas rendre muet un admin'); const ms = parseDuree(args); data.mutes[chat.id._serialized + '|' + numDe(cible)] = Date.now() + ms; logAction('mute', chat, numero, cible, ''); rep(`🔇 ${nomMembre(cible)} est muet jusqu'au ${fmtDate(Date.now() + ms)}.`, [cible]); }
-async function demuter({ msg, chat, rep, numero }) { const cible = msg.mentionedIds[0]; if (!cible) return rep('Utilise : !unmute @membre'); const chatId = chat.id._serialized; const numCible = numDe(cible); let trouve = false; for (const k of Object.keys(data.mutes)) { const [cid, uid] = k.split('|'); if (cid === chatId && memeId(uid, numCible)) { delete data.mutes[k]; trouve = true; } } sauver(); if (!trouve) return rep(`${nomMembre(cible)} n'est pas muet.`, [cible]); logAction('unmute', chat, numero, cible, ''); rep(`🔊 ${nomMembre(cible)} peut de nouveau écrire.`, [cible]); }
+async function muter({ msg, chat, args, rep, numero }) { let cible = msg.mentionedIds[0]; if (!cible) return rep('Utilise : !mute @membre 1h'); cible = resoudreCible(chat, cible); if (estAdmin(chat, numDe(cible), cible)) return rep('❌ On ne peut pas rendre muet un admin'); const ms = parseDuree(args); data.mutes[chat.id._serialized + '|' + numDe(cible)] = Date.now() + ms; logAction('mute', chat, numero, cible, ''); rep(`🔇 ${nomMembre(cible, null, chat)} est muet jusqu'au ${fmtDate(Date.now() + ms)}.`, [cible]); }
+async function demuter({ msg, chat, rep, numero }) { let cible = msg.mentionedIds[0]; if (!cible) return rep('Utilise : !unmute @membre'); cible = resoudreCible(chat, cible); const chatId = chat.id._serialized; const numCible = numDe(cible); let trouve = false; for (const k of Object.keys(data.mutes)) { const [cid, uid] = k.split('|'); if (cid === chatId && memeId(uid, numCible)) { delete data.mutes[k]; trouve = true; } } sauver(); if (!trouve) return rep(`${nomMembre(cible, null, chat)} n'est pas muet.`, [cible]); logAction('unmute', chat, numero, cible, ''); rep(`🔊 ${nomMembre(cible, null, chat)} peut de nouveau écrire.`, [cible]); }
 def('mute', ADM, muter); def('unmute', ADM, demuter);
-def('ban', ADM, async ({ msg, chat, args, rep, numero }) => { const cle = chat.id._serialized; const num = args ? normNum(args) : ''; const cible = msg.mentionedIds[0] || (num ? num + '@c.us' : null); if (!cible) return rep('Utilise : !ban @membre'); if (botJid && cible === botJid) return rep('Je ne peux pas me bannir 😅'); if (estAdmin(chat, numDe(cible), cible)) return rep('❌ On ne peut pas bannir un admin'); const numCible = numDe(cible); const liste = data.bannis[cle] || []; if (!liste.some((x) => memeId(x, numCible))) liste.push(numCible); data.bannis[cle] = liste; logAction('ban', chat, numero, cible, ''); try { await chat.removeParticipants([cible]); } catch (e) {} await chat.sendMessage(`🚫 ${nomMembre(cible)} est banni.`, { mentions: [cible] }); });
-def('unban', ADM, async ({ msg, chat, args, rep, numero }) => { const num = msg.mentionedIds[0] ? numDe(msg.mentionedIds[0]) : numDe(normNum(args)); if (!num) return rep('Utilise : !unban 0707000000'); const cle = chat.id._serialized; const liste = data.bannis[cle] || []; const avant = liste.length; data.bannis[cle] = liste.filter((x) => !memeId(x, num)); if (data.bannis[cle].length === avant) return rep("Pas dans la liste."); logAction('unban', chat, numero, num, ''); sauver(); rep(`✅ ${num} n'est plus banni.`); });
-def('banlist', ADM, async ({ chat, rep }) => { const l = data.bannis[chat.id._serialized] || []; rep(l.length ? '🚫 *BANNIS*\n\n' + l.map((x) => `• ${nomMembre(x)}`).join('\n') : 'Aucun banni.'); });
-def('logs', ADM, async ({ chat, args, rep }) => { const n = Math.min(Math.max(parseInt(args, 10) || 15, 1), 30); const l = data.logs.filter((x) => x.chat === chat.id._serialized).slice(-n); if (!l.length) return rep('Aucune action.'); rep('📒 *JOURNAL*\n\n' + l.map((x) => `• ${fmtDate(x.t)} — ${x.type} : ${x.cible || '-'}${x.raison ? ' (' + x.raison + ')' : ''} — par ${x.par}`).join('\n')); });
+def('ban', ADM, async ({ msg, chat, args, rep, numero }) => { const cle = chat.id._serialized; const num = args ? normNum(args) : ''; let cible = msg.mentionedIds[0] || (num ? num + '@s.whatsapp.net' : null); if (!cible) return rep('Utilise : !ban @membre'); cible = resoudreCible(chat, cible); if (botJid && memeId(cible, botJid)) return rep('Je ne peux pas me bannir 😅'); if (estAdmin(chat, numDe(cible), cible)) return rep('❌ On ne peut pas bannir un admin'); const numCible = numDe(cible); const liste = data.bannis[cle] || []; if (!liste.some((x) => memeId(x, numCible))) liste.push(numCible); data.bannis[cle] = liste; logAction('ban', chat, numero, cible, ''); try { await chat.removeParticipants([cible]); } catch (e) {} await chat.sendMessage(`🚫 ${nomMembre(cible, null, chat)} est banni.`, { mentions: [cible] }); });
+def('unban', ADM, async ({ msg, chat, args, rep, numero }) => { const num = msg.mentionedIds[0] ? numDe(msg.mentionedIds[0]) : numDe(normNum(args)); if (!num) return rep('Utilise : !unban 0707000000'); const cle = chat.id._serialized; const liste = data.bannis[cle] || []; const avant = liste.length; data.bannis[cle] = liste.filter((x) => !memeId(x, num) && !memeId(x, normNum(num)) && !memeId(normNum(x), normNum(num))); if (data.bannis[cle].length === avant) return rep("Pas dans la liste."); logAction('unban', chat, numero, num, ''); sauver(); rep(`✅ ${num} n'est plus banni.`); });
+def('banlist', ADM, async ({ chat, rep }) => { const l = data.bannis[chat.id._serialized] || []; rep(l.length ? '🚫 *BANNIS*\n\n' + l.map((x) => `• ${nomMembre(x, null, chat)}`).join('\n') : 'Aucun banni.'); });
+def('logs', ADM, async ({ chat, args, rep }) => { const n = Math.min(Math.max(parseInt(args, 10) || 15, 1), 30); const l = data.logs.filter((x) => x.chat === chat.id._serialized).slice(-n); if (!l.length) return rep('Aucune action.'); rep('📒 *JOURNAL*\n\n' + l.map((x) => `• ${fmtDate(x.t)} — ${x.type} : ${nomMembre(x.cible, null, chat) || '-'}${x.raison ? ' (' + x.raison + ')' : ''} — par ${nomMembre(x.par, null, chat)}`).join('\n')); });
 async function appliquerOrdres(msg, chat, auteur, body, isAdmin) { const liste = data.ordres[chat.id._serialized] || []; if (!liste.length) return false; const t = norm(body); for (const o of liste) { if (!contientMot(t, [o.mot])) continue; if (o.type === 'interdire') { if (isAdmin) continue; try { await msg.delete(); } catch (e) {} if (o.action === 'avertir') await ajouterAvertissement(auteur, chat, 'Message interdit'); return true; } if (o.type === 'repondre') { const k = chat.id._serialized + '|' + o.id; if (Date.now() - (dernierOrdre.get(k) || 0) < 60000) continue; dernierOrdre.set(k, Date.now()); await msg.reply(String(o.reponse).startsWith('!') ? '👉 ' + o.reponse : o.reponse); } } return false; }
 def('ordre', ADM, async (ctx) => {
   const { chat, args, rep } = ctx; const id = chat.id._serialized; if (!data.ordres[id]) data.ordres[id] = []; const liste = data.ordres[id];
   const a = args.replace(/[“”«»]/g, '"').trim(); const premier = a.split(/\s+/)[0] || ''; const reste = a.slice(premier.length).trim(); const sub = norm(premier);
   if (sub === 'repondre') { const m = reste.match(/^"([^"]+)"\s+"([^"]+)"$/); if (!m) return rep('Utilise : !ordre repondre "mot" "réponse"'); data.compteur += 1; liste.push({ id: data.compteur, type: 'repondre', mot: m[1], reponse: m[2] }); sauver(); return rep(`✅ Ordre ajouté : quand quelqu'un écrit "${m[1]}", je réponds.`); }
   if (sub === 'interdire') { const m = reste.match(/^"?([^"]+?)"?(?:\s+(avertir|supprimer))?$/i); if (!m || !m[1].trim()) return rep('Utilise : !ordre interdire "mot" supprimer'); data.compteur += 1; liste.push({ id: data.compteur, type: 'interdire', mot: m[1].trim(), action: (m[2] || 'avertir').toLowerCase() }); sauver(); return rep(`✅ Ordre ajouté : "${m[1].trim()}" interdit.`); }
-  if (sub === 'ignorer') { const cible = ctx.msg.mentionedIds[0]; if (!cible) return rep('Utilise : !ordre ignorer @membre'); if (estAdmin(chat, numDe(cible), cible)) return rep('❌ On ne peut pas ignorer un admin'); data.ignores[id + '|' + numDe(cible)] = true; logAction('ignorer', chat, ctx.numero, cible, ''); return rep(`🙉 Je n'écouterai plus ${nomMembre(cible)}. Pour annuler : !ordre ecouter @membre`, [cible]); }
-  if (sub === 'ecouter') { const cible = ctx.msg.mentionedIds[0]; if (!cible) return rep('Utilise : !ordre ecouter @membre'); delete data.ignores[id + '|' + numDe(cible)]; logAction('ecouter', chat, ctx.numero, cible, ''); return rep(`👂 Je réponds de nouveau à ${nomMembre(cible)}.`, [cible]); }
+  if (sub === 'ignorer') { const cible = ctx.msg.mentionedIds[0]; if (!cible) return rep('Utilise : !ordre ignorer @membre'); if (estAdmin(chat, numDe(cible), cible)) return rep('❌ On ne peut pas ignorer un admin'); data.ignores[id + '|' + numDe(cible)] = true; logAction('ignorer', chat, ctx.numero, cible, ''); return rep(`🙉 Je n'écouterai plus ${nomMembre(cible, null, chat)}. Pour annuler : !ordre ecouter @membre`, [cible]); }
+  if (sub === 'ecouter') { const cible = ctx.msg.mentionedIds[0]; if (!cible) return rep('Utilise : !ordre ecouter @membre'); delete data.ignores[id + '|' + numDe(cible)]; logAction('ecouter', chat, ctx.numero, cible, ''); return rep(`👂 Je réponds de nouveau à ${nomMembre(cible, null, chat)}.`, [cible]); }
   if (sub === 'fermer') return fermerGroupe({ ...ctx, args: reste });
   if (sub === 'ouvrir') return ouvrirGroupe(ctx);
   if (sub === 'silence') return muter({ ...ctx, args: reste });
@@ -441,7 +611,7 @@ def('ordre', ADM, async (ctx) => {
 def('ordres', ADM, async ({ chat, rep }) => { const l = data.ordres[chat.id._serialized] || []; if (!l.length) return rep('Aucun ordre.'); rep('📜 *ORDRES*\n\n' + l.map((o, i) => o.type === 'repondre' ? `${i + 1}. 🗨️ "${o.mot}" → "${o.reponse}"` : `${i + 1}. 🚫 "${o.mot}" → ${o.action}`).join('\n')); });
 const DUREE_OK = /^\d{1,3}\s*(m|min|h|j|d)$/i; const nettoyer = (x, n) => String(x || '').replace(/["“”«»\n\r]+/g, ' ').trim().slice(0, n);
 async function ordreLibre(ctx, texte) {
-  const { chat, rep, numero, msg } = ctx; if (!GROQ_KEY) return rep("IA indisponible. Utilise les commandes précises.");
+  const { chat, rep, numero, msg } = ctx; if (!GROQ_KEY && !MISTRAL_KEY) return rep("IA indisponible. Utilise les commandes précises.");
   const cible = (msg.mentionedIds || [])[0] || null;
   const consigne = `Transforme un ordre admin en JSON. Réponds UNIQUEMENT par JSON. Actions: {"action":"silence","duree":"10m"} | {"action":"libre"} | {"action":"ignorer"} | {"action":"ecouter"} | {"action":"fermer","duree":"10m"} | {"action":"ouvrir"} | {"action":"interdire","mot":"...","mode":"supprimer"} | {"action":"repondre","mot":"...","reponse":"..."} | {"action":"rappel","quand":"18h","texte":"..."} | Sinon {"action":"inconnu"}. Ne mets jamais le nom du membre dans le JSON.`;
   try { await chat.sendStateTyping(); } catch (e) {}
@@ -449,7 +619,7 @@ async function ordreLibre(ctx, texte) {
   let o = null; try { o = JSON.parse((brut || '').match(/\{[\s\S]*\}/)[0]); } catch (e) {}
   if (!o || !o.action || o.action === 'inconnu') return rep("Je n'ai pas compris 😅 Reformule ou utilise une commande précise.");
   if (['silence', 'libre', 'ignorer', 'ecouter'].includes(o.action) && !cible) return rep("Tague la personne en bleu et réécris l'ordre.");
-  const nom = cible ? `${nomMembre(cible)}` : ''; const duree = o.duree ? String(o.duree).trim() : ''; let cmd, cargs = '', resume;
+  const nom = cible ? `${nomMembre(cible, null, chat)}` : ''; const duree = o.duree ? String(o.duree).trim() : ''; let cmd, cargs = '', resume;
   switch (o.action) {
     case 'silence': if (duree && !DUREE_OK.test(duree) && !/^toujours$/i.test(duree)) return rep("Durée incomprise. Ex: 10m, 2h, 1j."); cmd = 'mute'; cargs = duree; resume = `🔇 Rendre muet ${nom} ${duree ? 'pendant ' + duree : 'pendant 1h'}`; break;
     case 'libre': cmd = 'unmute'; resume = `🔊 Rendre la parole à ${nom}`; break;
@@ -467,10 +637,11 @@ async function ordreLibre(ctx, texte) {
 }
 def('oui', ADM, async (ctx) => { const k = ctx.chat.id._serialized + '|' + ctx.numero; const p = enAttente.get(k); enAttente.delete(k); if (!p || p.expire < Date.now()) return ctx.rep('Rien à confirmer.'); try { await COMMANDES.get(p.cmd).run({ ...ctx, msg: { mentionedIds: p.cible ? [p.cible] : [] }, args: p.args }); } catch (e) { ctx.rep("❌ Impossible."); } });
 def('non', ADM, async ({ chat, numero, rep }) => { const k = chat.id._serialized + '|' + numero; if (!enAttente.has(k)) return rep('Rien à annuler.'); enAttente.delete(k); rep('👍 Ordre annulé.'); });
-async function repondreIA({ rep, chat, auteur, prenom }, question) { const maintenant = Date.now(); if (maintenant - (dernierAppelIA.get(auteur) || 0) < 3000) return rep('Doucement ' + prenom + ' ⏳ attends 3 secondes.'); dernierAppelIA.set(auteur, maintenant); try { await chat.sendStateTyping(); } catch (e) {} rep(await parlerIA(auteur, prenom, question)); }
+
 async function traiter(msg) {
   if (msg.isStatus || msg.from === 'status@broadcast') return;
-  let body = (msg.body || '').trim(); if (body.startsWith('! ')) body = '!' + body.slice(2).trimStart();
+  let body = (msg.body || '').replace(/\u00a0/g, ' ').trim();
+  body = body.replace(/^!\s+/, '!');
   if (msg.fromMe && !body.startsWith('!')) return;
   if (body.startsWith('!')) console.log('COMMANDE :', body.slice(0, 50));
   const chat = await msg.getChat(); const auteur = msg.author || msg.from; const contact = await msg.getContact();
@@ -486,13 +657,21 @@ async function traiter(msg) {
   const premier = body.split(/\s+/)[0]; const nom = premier.slice(1).toLowerCase(); const args = body.slice(premier.length).trim(); const cmd = COMMANDES.get(nom);
   if (!cmd) { const question = body.slice(1).trim(); if (question.length < 2) return; return repondreIA({ rep, chat, auteur, prenom }, question); }
   if (cmd.groupe && !estGroupe) return rep('Cette commande marche seulement dans un groupe.');
-  if (!cmd.pub && !isAdmin) return rep('🔒 Cette commande est réservée aux admins.');
+  let autorise = cmd.pub || isAdmin;
+  if (!autorise && (nom === 'oui' || nom === 'non')) {
+    const k = chat.id._serialized + '|' + numero;
+    const k2 = chat.id._serialized + '|' + numDe(auteur);
+    if (enAttente.has(k) || enAttente.has(k2)) autorise = true;
+  }
+  if (!autorise) return rep('🔒 Cette commande est réservée aux admins.');
   if (cmd.fun && !isAdmin) { if (!data.fun) return rep('🤫 Les commandes fun sont coupées.'); const reste = FUN_COOLDOWN - (Date.now() - (dernierFun.get(auteur) || 0)); if (reste > 0) return rep(`⏳ Doucement ! Prochaine commande fun dans ${Math.ceil(reste / 60000)} min.`); dernierFun.set(auteur, Date.now()); }
   await cmd.run({ msg, chat, auteur, numero, prenom, args, isAdmin, rep });
 }
+
 console.log('=== ATD-BOT démarrage ===');
 console.log('DATA_DIR :', DATA_DIR);
 console.log('GROQ_KEY :', GROQ_KEY ? 'ON ✅' : 'OFF ❌');
+console.log('MISTRAL_KEY :', MISTRAL_KEY ? 'ON ✅' : 'OFF ❌');
 console.log('SUPER_ADMINS :', SUPER_ADMINS.size, 'admin(s)');
 console.log('QR_KEY :', QR_KEY ? 'ON ✅' : 'OFF ⚠️');
 startBot().catch((e) => console.log('Échec du démarrage :', e.message));
